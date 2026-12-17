@@ -31,20 +31,7 @@ import {
   MAX_PRIMARY, MAX_SUPPORTING, MAX_RELATED,
 } from '../src/host/context.js'
 
-/* ── 构造工具 ─────────────────────────────────────────── */
 
-/**
- * 造一条「已经排好序」的检索结果。
- *
- * `raw` 是 BM25 分数（只用来判 Primary 的强度带宽）；
- * `terms` 是 `matchedTerms` 形状 `[{term, fields:{title?, summary?, body?, bodyTf?}}]`。
- *
- * @param {string} rel - 相对路径
- * @param {number} raw - BM25 分数
- * @param {Array<object>} [terms] - 命中词
- * @param {object} [extra] - 覆盖 `title` / `summary` / `mtimeMs`
- * @returns {object} 假的 ranked 条目
- */
 function doc(rel, raw, terms = [], extra = {}) {
   return {
     rel,
@@ -57,10 +44,8 @@ function doc(rel, raw, terms = [], extra = {}) {
   }
 }
 
-/** 某词的字段位图。 */
 const hit = (term, fields) => ({ term, fields })
 
-/** 造一张引用图（`{out, in}` 两个 Map）。 */
 function graphOf(out = {}, into = {}) {
   const toMap = (obj) => new Map(
     Object.entries(obj).map(([rel, targets]) => [rel, new Set(targets)]),
@@ -68,16 +53,12 @@ function graphOf(out = {}, into = {}) {
   return { out: toMap(out), in: toMap(into) }
 }
 
-/** 装配的一行简写。 */
 const assemble = (ranked, extra = {}) => buildContext({ ranked, ...extra })
 
-/** 取某一层的 rel。 */
 const rels = (items) => items.map((item) => item.rel)
 
-/* ── 1 · Primary ─────────────────────────────────────── */
 
 test('context: Primary —— 最相关且「有落脚点」的那篇进 Primary', () => {
-  // 落脚点 = 话题词命中**标题或摘要**。这是「这篇就是在讲这件事」的作者信号。
   const pack = assemble([
     doc('docs/algo.md', 30, [hit('bm25', { title: true, body: true, bodyTf: 3 })]),
     doc('docs/other.md', 10, [hit('bm25', { body: true, bodyTf: 1 })]),
@@ -101,7 +82,6 @@ test('context: Primary —— 标题命中且命中词不止一个时理由升�
 })
 
 test('context: Primary —— 强度带宽不够的排在后面（不许「矮子里拔将军」）', () => {
-  // `PRIMARY_MIN_SHARE = 0.3`：raw 只有榜首 30% 以下的，即使有落脚点也不算「最直接相关」。
   const pack = assemble([
     doc('docs/head.md', 100, [hit('alpha', { summary: true })]),
     doc('docs/faint.md', 10, [hit('beta', { title: true })]),
@@ -111,8 +91,6 @@ test('context: Primary —— 强度带宽不够的排在后面（不许「矮�
 })
 
 test('context: Primary —— 榜首没有落脚点时，让位给下一篇够格的（而不是空手）', () => {
-  // PRD §5 字面写的是 `rankedDocs[0]`。本实现在**榜首本身就是污染源**时分叉：
-  // README / 「什么话题都提一句」的长文名次再高也不当主文档，后面那篇真正在讲的顶上。
   const pack = assemble([
     doc('README.md', 40, [hit('alpha', { body: true, bodyTf: 2 })]),
     doc('docs/real.md', 34, [hit('alpha', { title: true })]),
@@ -120,11 +98,8 @@ test('context: Primary —— 榜首没有落脚点时，让位给下一篇够�
   assert.deepEqual(rels(pack.primary), ['docs/real.md'])
 })
 
-/* ── 2 · No relevance ────────────────────────────────── */
 
 test('context: 没有关键词 —— Primary 为空，而且**不硬凑**', () => {
-  // 关键：什么都不该进 Primary。空是正确答案，不是失败 ——
-  // 兜底到「最近改动的几篇」等于把 Context Pack 退回普通文件列表。
   const pack = assemble([
     doc('a.md', 0), doc('b.md', 0), doc('c.md', 0),
   ], { topic: '', total: 3 })
@@ -137,7 +112,6 @@ test('context: 没有关键词 —— Primary 为空，而且**不硬凑**', () 
 })
 
 test('context: 有分数但一条落脚点都没有 —— Primary 仍然为空', () => {
-  // 全批只有正文命中、没有任何一篇把它写进标题/摘要 ⇒ 没有主文档。如实说。
   const pack = assemble([
     doc('a.md', 20, [hit('alpha', { body: true, bodyTf: 1 })]),
     doc('b.md', 12, [hit('alpha', { body: true, bodyTf: 1 })]),
@@ -157,11 +131,8 @@ test('context: 不传 ranked —— 与空输入同形，不抛错', () => {
   assert.equal(pack.totals.total, 0)
 })
 
-/* ── 3 · Supporting ──────────────────────────────────── */
 
 test('context: Supporting —— 焦点词的「深入命中」抬进 Supporting（不需要落脚点）', () => {
-  // `gamma` 在前两篇里都被提到（≥ FOCUS_MIN_DOCS），且 impl.md 是全批正文字频最大的那篇
-  // （bodyTf 3 ≥ 其他所有篇）。两个条件同时成立才算「这一篇在讲它」。
   const pack = assemble([
     doc('docs/impl.md', 50, [hit('gamma', { body: true, bodyTf: 3 })]),
     doc('docs/near.md', 20, [hit('gamma', { body: true, bodyTf: 1 })]),
@@ -173,8 +144,6 @@ test('context: Supporting —— 焦点词的「深入命中」抬进 Supporting
 })
 
 test('context: Supporting —— 「什么话题都提一句」的长文进不了（这是实测定的闸门）', () => {
-  // long.md 也提到了 gamma，但它不是讲得最多的那篇 ⇒ 对任何任务都不是支撑。
-  // 没有这道闸门时，每个词都提一句的归档长文会出现在**每一条**任务的 Supporting 里。
   const pack = assemble([
     doc('docs/impl.md', 50, [hit('gamma', { body: true, bodyTf: 3 })]),
     doc('docs/long.md', 40, [hit('gamma', { body: true, bodyTf: 1 })]),
@@ -196,8 +165,6 @@ test('context: Supporting —— 与 Primary 有引用关系的（含零命中�
 })
 
 test('context: Supporting —— 反方向的引用关系给的是 linkSource', () => {
-  // 邻居是从 **Primary 那一侧** 看的：`in['docs/main.md']` 里放着 README，
-  // 意思是「README 引用了 main」⇒ main 是被引用方，README 给的理由是 linkSource。
   const pack = assemble([
     doc('docs/main.md', 30, [hit('alpha', { title: true })]),
     doc('README.md', 0),
@@ -208,9 +175,6 @@ test('context: Supporting —— 反方向的引用关系给的是 linkSource', 
 })
 
 test('context: 来源三值 —— 靠引用进来的那条是 relation，命中进来的是 retrieval（v0.21 D3）', () => {
-  // §10.16：`provenance` 是**来源**（`source` 从 v0.14 起是文件角色，不是这个）。
-  // 这里要钉的是：零命中、靠引用被带进来的条目，来源不许写成 `retrieval` ——
-  // 那等于说「它是被检索出来的」，是没证据的点头（需求 §6.5）。
   const pack = assemble([
     doc('docs/main.md', 30, [hit('alpha', { title: true })]),
     doc('docs/impl.md', 0),
@@ -222,7 +186,6 @@ test('context: 来源三值 —— 靠引用进来的那条是 relation，命中
   assert.equal(pack.supporting[0].provenance, 'relation',
     '靠引用带进来的条目，来源必须是 relation')
 
-  // 三值就三个，且**只有调用方**（Phase B 的固定覆盖）能写 manual
   for (const item of [...pack.primary, ...pack.supporting, ...pack.related]) {
     assert.ok(['retrieval', 'relation', 'manual'].includes(item.provenance),
       `${item.rel} 的 provenance 越界：${item.provenance}`)
@@ -242,7 +205,6 @@ test('context: Supporting —— 没有 Primary 就没有引用邻居（引用�
 })
 
 test('context: Supporting —— 图里提到、但这一批结果里没有的邻居不硬凑', () => {
-  // 被 limit 切掉的文档不在 ranked 里 —— 没有它的 title/summary/mtime，造不出来。
   const pack = assemble([
     doc('docs/main.md', 30, [hit('alpha', { title: true })]),
   ], { graph: graphOf({ 'docs/main.md': ['docs/cut-off.md'], 'docs/cut-off.md': ['docs/main.md'] }) })
@@ -260,7 +222,6 @@ test('context: 没有图时退化成「只看命中」，不抛错', () => {
   assert.deepEqual(rels(pack.related), ['docs/other.md'])
 })
 
-/* ── 4 · Related ─────────────────────────────────────── */
 
 test('context: Related —— 命中话题但没有落脚点、也不是支撑的，落在 Related', () => {
   const pack = assemble([
@@ -272,9 +233,6 @@ test('context: Related —— 命中话题但没有落脚点、也不是支撑�
 })
 
 test('context: Related —— 零命中、又没有任何引用关系的文档**不出场**', () => {
-  // ⚠️ 锁的是一个真被改掉的缺陷（2026-09-29）：旧实现把 `[...hit, ...noHit]` 都灌进 Related，
-  // 于是「工作区里还有这么一篇」也能出场，理由码落到兜底的 `related`，
-  // 客户端把它译成「与当前工作区相关」—— 那是需求 §九 明令禁止的无法验证的推断。
   const pack = assemble([
     doc('docs/main.md', 30, [hit('alpha', { title: true })]),
     doc('docs/unrelated.md', 0),
@@ -292,10 +250,8 @@ test('context: Related —— Related 为空是合法结论（不是失败）', 
   assert.equal(pack.totals.related, 0)
 })
 
-/* ── 5 · Dedup ───────────────────────────────────────── */
 
 test('context: Dedup —— 同一篇只能出现在一层里', () => {
-  // 这篇同时满足「引用邻居」和「焦点词深入命中」两条 Supporting 规则 —— 只能收一次。
   const pack = assemble([
     doc('docs/main.md', 30, [hit('gamma', { title: true })]),
     doc('docs/both.md', 20, [hit('gamma', { body: true, bodyTf: 3 })]),
@@ -316,7 +272,6 @@ test('context: Dedup —— 三层之间没有任何 rel 重复', () => {
     graph: graphOf({
       'docs/main.md': ['docs/n1.md'],
       'docs/n2.md': ['docs/main.md'],
-      // 邻居指回 Primary 自己 —— 必须被去重掉
       'docs/n1.md': ['docs/main.md'],
     }),
   })
@@ -335,7 +290,6 @@ test('context: Dedup —— 层内的 rel 也不重复', () => {
   assert.equal(new Set(rels(pack.related)).size, rels(pack.related).length)
 })
 
-/* ── 6 · Determinism ─────────────────────────────────── */
 
 test('context: Determinism —— 同一份输入跑两遍，逐字相同', () => {
   const build = () => [
@@ -354,8 +308,6 @@ test('context: Determinism —— 同一份输入跑两遍，逐字相同', () =
 })
 
 test('context: Determinism —— 同层顺序完全由 BM25 名次决定，不靠别的东西', () => {
-  // `rank` 就是输入下标，所以正常路径下永远用不到 rel 兜底 —— 这条验的是
-  // 「同层内部既不重排、也不按稳定排序的怪癖打乱」，顺序就是名次顺序。
   const forward = assemble([
     doc('docs/a.md', 100, [hit('alpha', { title: true })]),
     doc('docs/m.md', 50, [hit('alpha', { body: true, bodyTf: 1 })]),
@@ -364,7 +316,6 @@ test('context: Determinism —— 同层顺序完全由 BM25 名次决定，不�
   assert.deepEqual(rels(forward.related), ['docs/m.md', 'docs/z.md'])
 })
 
-/* ── 7 · Why ─────────────────────────────────────────── */
 
 test('context: Why —— 理由码来自封闭集合，且每条都能说出凭什么', () => {
   const CODES = new Set([
@@ -403,7 +354,6 @@ test('context: Why —— 有落脚点的角色只能给标题/摘要类理由',
 
 test('context: explainContext —— 七种理由的判定顺序是固定的', () => {
   const cases = [
-    // [说明, matchedTerms, links, 期望理由码]
     ['标题命中且不止一个命中词 → direct',
       [hit('a', { title: true }), hit('b', { body: true, bodyTf: 1 })], {}, 'direct'],
     ['只命中标题一个词 → titleMatch',
@@ -447,7 +397,6 @@ test('context: explainContext —— bodyMatch 的 fields 记的是正文命中�
 })
 
 test('context: explainContext —— 引用关系只在一句话都没命中时才当理由', () => {
-  // 有命中就说命中 —— 引用是补充证据，不是更弱的命中。
   const reason = explainContext(
     { rel: 'x.md', matchedTerms: [hit('a', { body: true, bodyTf: 1 })] },
     { linkTarget: true, linkSource: true },
@@ -460,26 +409,18 @@ test('context: sourceTypeOf —— 角色是路径字面规则，不是内容理
   assert.equal(sourceTypeOf('package.json'), 'config')
   assert.equal(sourceTypeOf('src/host/relevance.js'), 'impl')
   assert.equal(sourceTypeOf('README.md'), 'doc')
-  // ⚠️ 这条是**故意的**：`docs/relevance-algorithm.md` 名字里有 relevance，
-  // 会被 impl 规则按「带模块名的说明文档」收走。它不是在讲设计过程，是在讲实现，
-  // 所以 impl 是对的（见 `test/context-eval.test.mjs:468-470` 记的同一个坑）。
   assert.equal(sourceTypeOf('docs/relevance-algorithm.md'), 'impl')
   assert.equal(sourceTypeOf('docs/sdd-context-assembly.md'), 'design', 'sdd- 前缀才是设计')
 })
 
 test('context: sourceTypeOf —— design 规则必须排在 impl 前面（同一条路径两种规则都命中时）', () => {
-  // 真踩过：`docs/relevance-algorithm.md` 一度被判成 impl（当时 design 排在 impl 后面）。
-  // 只有**同时**命中两条规则的路径才能证明顺序 —— `src/host/design.md` 既在 src/ 下、
-  // 文件名又明说「这是设计」，必须取 design。
   assert.equal(sourceTypeOf('src/host/design.md'), 'design')
   assert.equal(sourceTypeOf('src/host/方案.md'), 'design')
   assert.equal(sourceTypeOf('lib/adr-001.md'), 'design')
-  // 对照组：`docs/` 本身不是「设计」的信号 —— 只有文件名说了才算。
   assert.equal(sourceTypeOf('docs/context-assembly.md'), 'impl')
   assert.equal(sourceTypeOf('src/host/context.md'), 'impl')
 })
 
-/* ── 8 · Limits ──────────────────────────────────────── */
 
 test('context: Limits —— 默认上限是 1 / 3 / 5', () => {
   assert.equal(MAX_PRIMARY, 1, 'PRD §5：Primary = Top 1')
@@ -488,8 +429,6 @@ test('context: Limits —— 默认上限是 1 / 3 / 5', () => {
 })
 
 test('context: Limits —— 上限是硬约束，超出的一律截断（1 / 3 / 5）', () => {
-  // 一篇够格的 Primary（挡住后面所有有落脚点的），
-  // 它的 6 个引用邻居抢 3 个 Supporting 名额，剩下 8 篇有命中的抢 5 个 Related 名额。
   const ranked = [
     doc('docs/main.md', 100, [hit('alpha', { title: true, body: true, bodyTf: 1 })]),
     ...Array.from({ length: 8 }, (_, i) =>
@@ -526,10 +465,8 @@ test('context: Limits —— 上限可以被调用方覆盖（但 0 / 负数 / �
   assert.equal(assemble(ranked, { maxPrimary: 2.5 }).primary.length, MAX_PRIMARY)
 })
 
-/* ── 输出契约 ────────────────────────────────────────── */
 
 test('context: 输出里不许出现内部分数 —— 名次本身就是答案', () => {
-  // 需求 §七：不要 contextScore、不要百分比、不要置信度。这条在序列化层面钉死。
   const pack = assemble([
     doc('docs/main.md', 100, [hit('alpha', { title: true, body: true, bodyTf: 3 })]),
     doc('docs/x.md', 20, [hit('alpha', { body: true, bodyTf: 1 })]),
@@ -545,12 +482,8 @@ test('context: 条目字段是固定投影（rel/title/summary/mtimeMs/kind/sour
   assert.deepEqual(Object.keys(pack.primary[0]).sort(),
     ['kind', 'mtimeMs', 'provenance', 'reason', 'rel', 'source', 'summary', 'title'])
   assert.deepEqual(Object.keys(pack.primary[0].reason).sort(), ['code', 'fields', 'term', 'terms'])
-  // 没有关系时**不出现** `relations` / `relationsTotal`（空数组是纯噪音），
-  // 有了才出现 —— 见 v0.21 §6.7 与 context.js 的 `project()`。
   assert.equal('relations' in pack.primary[0], false)
   assert.equal('relationsTotal' in pack.primary[0], false)
-  // `source` 是**文件角色**（v0.14 起），`provenance` 是**来源**（v0.21 起）——
-  // 两个字段名不能互相顶替，否则客户端与工具 schema 会静默错读。
   assert.equal(pack.primary[0].source, 'doc')
   assert.equal(pack.primary[0].provenance, 'retrieval')
 })

@@ -25,13 +25,10 @@ import { join } from 'node:path'
 
 import { scan, collectDocs } from '../src/host/index.js'
 
-/** 合成语料的规模档位。 */
 export const SIZES = [100, 500, 1000]
 
-/** R1 的两条硬门槛。 */
 export const GATES = { synthetic1000Ms: 1500, realMs: 1200 }
 
-/** 四类文件的占比（按索引取模分配，保证任何 N 下四类都在）。 */
 const MIX = [
   { kind: 'small-md', share: 55, bytes: 1 * 1024 },
   { kind: 'medium-md', share: 25, bytes: 16 * 1024 },
@@ -39,14 +36,12 @@ const MIX = [
   { kind: 'large-code', share: 10, bytes: 64 * 1024 },
 ]
 
-/** 造一段定长文本（中文按 3 字节算，够接近就行 —— 这是量级基准，不是字节精确测试）。 */
 function filler(bytes, seed) {
   const line = `第 ${seed} 段：这一段正文用于把文件撑到目标大小，与任何查询词都无关。`
   const need = Math.max(1, Math.floor(bytes / (line.length * 3)))
   return new Array(need).fill(line).join('\n')
 }
 
-/** 按占比决定第 i 个文件属于哪一类。 */
 function kindOf(i, n) {
   let acc = 0
   const pos = (i / n) * 100
@@ -57,7 +52,6 @@ function kindOf(i, n) {
   return MIX[0]
 }
 
-/** 造一个 N 篇的合成工作区；返回 { root, files, cleanup }。 */
 export function makeScaleWorkspace(n, label = 'knit-bench') {
   const root = mkdtempSync(join(tmpdir(), `${label}-`))
   for (let i = 0; i < n; i += 1) {
@@ -73,7 +67,6 @@ export function makeScaleWorkspace(n, label = 'knit-bench') {
   return { root, files: n, cleanup: () => rmSync(root, { recursive: true, force: true }) }
 }
 
-/** 跑一次「冷扫 + 热扫」，返回各阶段耗时。 */
 export async function timeWorkspace(root, query = 'handler') {
   const heap0 = process.memoryUsage().heapUsed
 

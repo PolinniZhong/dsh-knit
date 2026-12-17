@@ -31,7 +31,6 @@ import { scan, setSemanticEngine } from '../src/host/index.js'
 import { createSemanticEngine } from '../src/host/semantic.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-/** 默认工作区 = 插件仓库的上一级（本机的 `08_Knit`）。 */
 const DEFAULT_ROOT = resolve(HERE, '..', '..')
 
 const argOf = (name, fallback) => {
@@ -43,20 +42,13 @@ const JSON_ONLY = process.argv.includes('--json')
 const root = resolve(argOf('--root', DEFAULT_ROOT))
 const QUERY = argOf('--query', '语义候选 标题与摘要 发到远端 provider')
 
-/** 注入用的 provider 配置（回环地址，永远不会真的连上）。 */
 const CONFIG = { kind: 'ollama', base: 'http://127.0.0.1:11434', model: 'audit-recorder-v1' }
 
-/** 断言结果收集。 */
 const checks = []
 const check = (id, title, ok, detail) => {
   checks.push({ id, title, ok: !!ok, detail: detail || '' })
 }
 
-/**
- * 录音 fetch：应答探测与嵌入，且把每一次请求的**原始字节**存进 `log`。
- * @param {Array<object>} log
- * @returns {Function} fetch 替身
- */
 function recordingFetch(log) {
   const impl = async (url, init) => {
     const entry = {
@@ -69,14 +61,12 @@ function recordingFetch(log) {
     if (entry.url.includes('/api/tags')) {
       return { status: 200, json: async () => ({ models: [] }) }
     }
-    // 嵌入：给每个输入一条等长向量（内容不重要 —— 这里量的是**请求**，不是结果）。
     const input = JSON.parse(entry.body || '{"input":[]}').input
     return { status: 200, json: async () => ({ embeddings: input.map(() => [1, 0, 0]) }) }
   }
   return impl
 }
 
-/** 把 `embedTextOf()` 的口径在审计侧复算一遍（**不改源码**，只做同一件事）。 */
 const textOf = (doc) => {
   const title = typeof doc.title === 'string' ? doc.title : ''
   const summary = typeof doc.summary === 'string' ? doc.summary : ''
@@ -84,7 +74,6 @@ const textOf = (doc) => {
   return text.length > 0 ? text.slice(0, 2000) : null
 }
 
-/** 会话替身：走「面板那条路」（`task` = 用户原话），查询文本才是原话而不是关键词碎片。 */
 const session = {
   header: { cwd: root, id: 'audit-session' },
   snapshotEvents: () => [{
@@ -100,8 +89,6 @@ await engine.configure(CONFIG)
 setSemanticEngine(engine)
 
 const args = { session, sessionId: 'semantic-request-audit', sort: 'relevance', kind: 'context', retrieval: 'hybrid' }
-// 一轮最多新嵌 8 篇（`SEM_EMBED_PER_PASS`）⇒ 想看到**几乎全部**语料的报文就要多跑几轮。
-// 上限 40 轮是防呆：语料再大也只证明「被录到的这些」是什么样，不假装录全了。
 const PER_PASS = 8
 let payload = await scan(root, 40, args)
 const corpusSize = Array.isArray(payload.allDocs) ? payload.allDocs.length : 0
@@ -110,13 +97,11 @@ for (let i = 1; i < passes; i += 1) payload = await scan(root, 40, args)
 setSemanticEngine(null)
 const PASSES_RUN = passes
 
-/* ── 从录到的报文里挑出嵌入请求 ───────────────────────── */
 
 const embeds = log.filter((e) => e.method === 'POST' && e.url.endsWith('/api/embed'))
 const probes = log.filter((e) => e.method === 'GET')
 const bodies = embeds.map((e) => e.body || '')
 
-/** 每个输入串对应的文档（按 `textOf()` 精确匹配回表）。 */
 const docs = Array.isArray(payload.allDocs) ? payload.allDocs : []
 const byText = new Map()
 for (const doc of docs) {
@@ -124,7 +109,6 @@ for (const doc of docs) {
   if (text) byText.set(text, doc)
 }
 
-/** 拆出所有输入串，并尽量映射回文档。 */
 const inputs = []
 for (const body of bodies) {
   let parsed = null
@@ -133,9 +117,7 @@ for (const body of bodies) {
   for (const text of list) inputs.push({ text, doc: byText.get(text) || null })
 }
 
-/* ── 硬断言 ─────────────────────────────────────────── */
 
-// C1：顶层字段只有 model + input（两种协议共用同一条构造，见 `semantic.js` 的 `embed()`）。
 const keySets = bodies.map((body) => {
   try { return Object.keys(JSON.parse(body)).sort().join(',') } catch { return '(unparsable)' }
 })
@@ -146,15 +128,11 @@ check('C1b', '嵌入请求没有额外请求头（只有 content-type）',
   bodies.length > 0 && embeds.every((e) => Object.keys(e.headers || {}).join(',').toLowerCase() === 'content-type'),
   `实测：${JSON.stringify([...new Set(embeds.map((e) => JSON.stringify(e.headers || {})))])}`)
 
-// C2：任何报文里都不许出现绝对路径。
 const absoluteMarkers = [root, '/Users/', '/home/', 'file://']
 const hitAbsolute = absoluteMarkers.filter((m) => bodies.some((b) => b.includes(m)))
 check('C2', '报文里没有绝对路径（工作区根 / 家目录 / file://）', hitAbsolute.length === 0,
   hitAbsolute.length === 0 ? '四条标记一条都没出现' : `命中：${JSON.stringify(hitAbsolute)}`)
 
-// C3：**每一个**输入串都必须能被解释成「查询原话」或「某一篇的 title + summary」。
-// 这条比「没有出现某个字符串」强：多塞任何一个字段（rel / path / 正文 / 元数据）都会
-// 让这个输入串对不上任何一篇的 `title + summary`，于是它当场变成未解释项。
 const queryEmbedCount = inputs.filter((i) => i.text === QUERY).length
 const unexplained = inputs.filter((i) => !i.doc && i.text !== QUERY)
 check('C3', '每个输入串都能被解释成「查询原话」或某篇的 title + summary（多一个字段就会掉出这个集合）',
@@ -163,9 +141,6 @@ check('C3', '每个输入串都能被解释成「查询原话」或某篇的 tit
     ? `${inputs.length} 条输入全部可解释（查询 ${queryEmbedCount} 条 / 文档 ${inputs.length - queryEmbedCount} 条）`
     : `无法解释 ${unexplained.length} 条：${JSON.stringify(unexplained.slice(0, 3).map((i) => i.text))}`)
 
-// C3b：代码的 summary 槽必须是**工作区相对目录**（空串 = 根目录，否则以 `/` 结尾）。
-// ⚠️ 根目录下的代码文件（`dir === ''`）里 `title` 就是文件名、`rel` 也就是文件名 ——
-// 两者相同是**定义使然**，不是「把路径当字段发」。真正要守的是「没有前导斜杠 / 盘符 / 反斜杠」。
 const codeDocInputs = inputs.filter((i) => i.doc && i.doc.kind !== 'md')
 const badDirSlot = codeDocInputs.filter((i) => {
   const dir = String(i.doc.summary || '')
@@ -175,7 +150,6 @@ check('C3b', '代码的 summary 槽是工作区相对目录（空串或 `xxx/` �
   badDirSlot.length === 0,
   badDirSlot.length === 0 ? `逐条比过 ${codeDocInputs.length} 条代码输入` : `命中：${JSON.stringify(badDirSlot.slice(0, 3).map((i) => i.doc.rel))}`)
 
-// C4：正文不许成片出现 —— 用「文件正文前 200 字符」与「正文中段 200 字符」两处探针。
 const bodyProbes = []
 for (const doc of docs) {
   if (!doc.path) continue
@@ -190,24 +164,20 @@ check('C4', '没有任何一篇的正文成片（200 字符）出现在报文里
     ? `对 ${bodyProbes.length} 篇真实文件做了「开头 200 字 + 中段 200 字」两处探针，均未出现`
     : `命中：${JSON.stringify(leakedBodies.map((p) => p.rel))}`)
 
-// C5：每个输入串的形状 —— 最多一个换行（title\summary 的分隔符）、长度 ≤ 2000。
 const badShape = inputs.filter((i) => (i.text.match(/\n/g) || []).length > 1 || i.text.length > 2000)
 check('C5', '每个输入串至多一个换行、长度 ≤ 2000', badShape.length === 0,
   badShape.length === 0 ? `${inputs.length} 条输入全部合规` : `${badShape.length} 条不合规`)
 
-// C6：**如实披露** —— 查询原话本身是被发出去的（它也是嵌入输入之一，且**每一轮都重发**）。
 check('C6', '查询原话确实作为嵌入输入发出（这是要如实披露的事实，不是缺陷）', queryEmbedCount > 0,
   queryEmbedCount > 0
     ? `共发出 ${queryEmbedCount} 次（跑了 ${PASSES_RUN} 轮 —— 文档向量有缓存、查询没有）`
     : '没在报文里找到查询原话（若如此，下面的披露结论要改写）')
 
-/* ── 摘要的**来源**：正文派生 vs 目录 ─────────────────── */
 
 const mdInputs = inputs.filter((i) => i.doc && i.doc.kind === 'md')
 const codeInputs = inputs.filter((i) => i.doc && i.doc.kind !== 'md')
 const embeddedRels = [...new Set(inputs.filter((i) => i.doc).map((i) => i.doc.rel))]
 
-/** Markdown 摘要的最长正文派生字符数（去掉结尾的 `…` 省略号）。 */
 let maxMdBodyDerived = 0
 for (const i of mdInputs) {
   const summary = String(i.doc.summary || '')
@@ -215,11 +185,8 @@ for (const i of mdInputs) {
   maxMdBodyDerived = Math.max(maxMdBodyDerived, core.length)
 }
 
-/** 代码路径摘要：去重后的目录集合。 */
 const codeDirs = [...new Set(codeInputs.map((i) => String(i.doc.summary || '')))].sort()
 
-// C7：**如实披露**（不是缺陷）—— Markdown 的摘要是正文散文，散文里可能**顺带提到**别的文件的相对路径。
-// 这些字符串出现在报文里不是因为 Knit 把路径当字段发，而是因为那篇文档本身在正文里引用了它。
 const rels = docs.map((d) => d.rel).filter((r) => r && r.length > 6)
 const quotedRels = new Set()
 for (const i of mdInputs) {
@@ -230,7 +197,6 @@ check('C7', '披露：Markdown 摘要散文里顺带提到的相对路径（不�
     ? '本轮语料里一条都没有'
     : `${quotedRels.size} 条：${JSON.stringify([...quotedRels].slice(0, 5))}`)
 
-/* ── 输出 ───────────────────────────────────────────── */
 
 if (!JSON_ONLY) {
   const line = (s = '') => console.log(s)

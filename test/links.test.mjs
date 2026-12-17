@@ -1,13 +1,3 @@
-/**
- * Knit · **引用关系解析**（v0.12）的测试
- *
- * 这一组测试的靶心是 **误报**，不是召回。
- * 依据是真实语料的实测：`SKILL.md` 有 20 个、`01_公众号正文.md` 有 12 个，
- * 那些「只写了 basename」的提及多半在讲**文件名约定**，不是在指某一篇 ——
- * 宽松解析会让 13% 的边是错的（见 `Knit_SDD-v0.12` §1.4）。
- *
- * 所以有一条专门的回归用例：**同名文件存在时，光写 basename 必须不产生边**。
- */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -20,7 +10,6 @@ import {
   resetLinkCache,
 } from '../src/host/links.js'
 
-/* ── extractRefs：三种真实写法 ───────────────────────── */
 
 test('extractRefs：认反引号路径（真实语料里的主力写法，946 次）', () => {
   assert.deepEqual(extractRefs('见 `docs/A.md` 那篇'), ['docs/A.md'])
@@ -53,19 +42,16 @@ test('extractRefs：非 .md 不算', () => {
 })
 
 test('extractRefs：`anyExt` 显式放开目标到代码路径，默认行为一个字不改（v0.21 D5）', () => {
-  // 放开的是**目标**（关系层的 `documents`：md → 代码），不是源。默认调用必须与 v0.12 逐字一致。
   assert.deepEqual(extractRefs('见 `docs/A.md` 与 `src/util.js`'), ['docs/A.md'])
   assert.deepEqual(
     extractRefs('见 `docs/A.md` 与 `src/util.js`', { anyExt: true }),
     ['docs/A.md', 'src/util.js'],
   )
-  // 裸路径写法同样受开关控制
   assert.deepEqual(extractRefs('负责 src/host/links.js 的解析'), [])
   assert.deepEqual(
     extractRefs('负责 src/host/links.js 的解析', { anyExt: true }),
     ['src/host/links.js'],
   )
-  // 外链仍然不算（两个口径都一样）
   assert.deepEqual(extractRefs('[x](https://e.com/a.js)', { anyExt: true }), [])
 })
 
@@ -74,7 +60,6 @@ test('resolveRef：`anyExt` 与 extractRefs 同口径，默认只认 .md（v0.21
   assert.equal(resolveRef('src/util.js', idx, 'README.md'), null)
   assert.equal(resolveRef('src/util.js', idx, 'README.md', { anyExt: true }), 'src/util.js')
   assert.equal(resolveRef('docs/A.md', idx, 'README.md', { anyExt: true }), 'docs/A.md')
-  // 工作区里没有的文件仍然不产生关系
   assert.equal(resolveRef('src/nope.js', idx, 'README.md', { anyExt: true }), null)
 })
 
@@ -93,7 +78,6 @@ test('extractRefs：空/非字符串输入返回空数组，不抛', () => {
   assert.deepEqual(extractRefs(undefined), [])
 })
 
-/* ── resolveRef：四级优先 + 歧义不算 ─────────────────── */
 
 const IDX = createIndex([
   'README.md',
@@ -122,7 +106,6 @@ test('resolveRef：③ 缩写后缀 `-SDD-v0.6.md`（真实语料里存在）', 
 })
 
 test('resolveRef：③ 缩写后缀命中多个就不算（宁可少不可错）', () => {
-  // `-6.md` 能匹配 PRD-v0.6 与 SDD-v0.6，无法确定
   assert.equal(resolveRef('-6.md', IDX, 'docs/x.md'), null)
 })
 
@@ -132,8 +115,6 @@ test('resolveRef：④ basename 唯一时可以命中', () => {
 })
 
 test('🔴 误报回归：同名文件存在时，光写 basename 必须不产生边', () => {
-  // 这条是 v0.12 最重要的回归 —— 真实语料里 SKILL.md 有 20 个。
-  // 宽松解析（取第一个）会让 `s5-illustration/SKILL.md` 的入度虚高到 15。
   assert.equal(resolveRef('SKILL.md', IDX, 'z/w.md'), null)
 })
 
@@ -152,9 +133,7 @@ test('resolveRef：非法输入 → null，不抛', () => {
   assert.equal(resolveRef('a.md', null, 'x.md'), null)
 })
 
-/* ── buildLinkGraph：注入 list/read，缓存按签名失效 ───── */
 
-/** 造一个可控的假 io：`files` 是 rel → 正文。 */
 function fakeIo(files) {
   const reads = { count: 0, byRel: new Map() }
   const docs = Object.keys(files).map((rel, i) => ({
@@ -235,9 +214,6 @@ test('buildLinkGraph：mtime 变了要重建', async () => {
 })
 
 test('buildLinkGraph：候选集身份换了必须重建 —— 同进程两个 query 不许串图（v0.21 F5 回归）', async () => {
-  // 老签名是「篇数 + 最大 mtime + 是否截断」，**不含候选集身份**。下面这一对候选集
-  // 篇数相同、最大 mtime 相同，只有身份不同 —— 老签名分辨不出，第二个 query 会拿到
-  // 第一个 query 的图（关系全部落空）。这是实测复现过的真缺陷。
   resetLinkCache()
   const files = { 'A.md': '见 `T.md`', 'B.md': '见 `T.md`', 'T.md': 'target' }
   let second = false
@@ -269,7 +245,6 @@ test('buildLinkGraph：读失败的篇跳过，不影响其它篇（skipped 计�
   assert.deepEqual([...g.out.get('A.md')], ['B.md'], 'A 的解析不受 B 读失败影响')
 })
 
-/* ── linksOf：形状、排序、计数与截断 ─────────────────── */
 
 test('linksOf：未知 rel → not-found（宿主只返回错误码，不返回文案）', () => {
   const g = { titles: new Map([['A.md', 'A']]), in: new Map(), out: new Map(), limited: false }
@@ -289,7 +264,6 @@ test('linksOf：只返回 rel + title，不泄漏内部结构', async () => {
 test('linksOf：按「对方入度降序」排，平手按 rel 字典序（顺序必须稳定）', async () => {
   resetLinkCache()
   const io = fakeIo({
-    // hub 被两篇引用，leaf 没人引用；两者都引用了 T
     'hub.md': '见 `T.md`',
     'x.md': '见 `hub.md`',
     'y.md': '见 `hub.md`',

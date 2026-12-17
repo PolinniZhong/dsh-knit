@@ -1,16 +1,3 @@
-/**
- * Knit · **可选混合检索**（v0.23 Phase A）的单位测试 —— `src/host/semantic.js`。
- *
- * 这一层只回答一个问题：**「默认不花钱、失败能回退、候选有上界」这三件事是不是真的**。
- * 所以断言分四组：
- *   · 配置的收敛（不可信输入一律丢弃，不抛）；
- *   · 两种协议的**形状**（用注入的假 `fetch`，不打真网络）；
- *   · 有界与缓存（每轮最多嵌入 N 篇；第二轮不再重算）；
- *   · 五条回退原因（`no-provider` / `probe-failed` / `timeout` / `bad-response` / `no-query`）。
- *
- * ⚠️ **这些都是「机制通过」，不是「语义检索有用」** —— 价值证据只能由 Phase C 的消融在
- * 真 provider 上给出（方案 §9.1 的 `value-evidence: pending`）。
- */
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -21,7 +8,6 @@ import {
   embedTextOf, isLoopbackBase, normalizeProviderConfig, SEM_EMBED_PER_PASS,
 } from '../src/host/semantic.js'
 
-/** 一个记数的假 fetch：按 URL 分派，可注入失败模式。 */
 function fakeFetch(routes = {}) {
   const calls = []
   const impl = async (url, init) => {
@@ -49,7 +35,6 @@ const OPENAI = { kind: 'openai-compatible', base: 'https://api.example.com', mod
 test('配置收敛：只认两种协议 + http(s) base + 非空 model，其余一律 null（不抛）', () => {
   assert.deepEqual(normalizeProviderConfig(OLLAMA), OLLAMA)
   assert.deepEqual(normalizeProviderConfig(OPENAI), OPENAI)
-  // 尾部斜杠去掉（两种协议都要拼路径，留着会出现 `//`）
   assert.equal(normalizeProviderConfig({ ...OLLAMA, base: 'http://127.0.0.1:11434/' }).base, 'http://127.0.0.1:11434')
   for (const bad of [
     null, undefined, 'ollama', 42, [],
@@ -119,7 +104,6 @@ test('provider · 失败三态：HTTP 非 2xx / 形状不对 / 被 abort，各�
   const badShape = createSemanticProvider(OLLAMA, { fetchImpl: fakeFetch({ '/api/embed': okJson({ nope: true }) }) })
   assert.deepEqual(await badShape.embed(['甲']), { ok: false, reason: 'bad-response' })
 
-  // 条数对不上也算形状不对（少给一条比多给一条更危险：会错位）
   const short = createSemanticProvider(OLLAMA, { fetchImpl: fakeFetch({ '/api/embed': okJson({ embeddings: [[1]] }) }) })
   assert.deepEqual(await short.embed(['甲', '乙']), { ok: false, reason: 'bad-response' })
 
@@ -141,7 +125,6 @@ test('store · 配置落盘再读回；没有后端时如实说没存储', async
   assert.equal(store.persisted, true, '读成功就是证据（哪怕读回来是空）')
   await store.write(OLLAMA)
   assert.deepEqual(await store.read(), OLLAMA)
-  // 坏值写不进去：`normalizeProviderConfig` 拦在门口 ⇒ 等价于清空
   await store.write({ kind: 'nope' })
   assert.equal(await store.read(), null)
 
@@ -183,8 +166,6 @@ test('engine · 走通一轮：候选按相似度取，且**每轮最多嵌入 N
   const docs = Array.from({ length: SEM_EMBED_PER_PASS + 4 }, (_, i) => ({
     rel: `d${i}.md`, title: `文档 ${i}`, summary: `第 ${i} 篇`,
   }))
-  // ⚠️ 这里用**内联**假 fetch，不走 `fakeFetch()`：这一条要同时断言「调用次数」与
-  // 「每轮嵌入上界」，把两者绑在同一个计数器上最不容易读错。
   const calls = []
   const fetchImpl = async (url, init) => {
     calls.push(String(url))
@@ -202,7 +183,6 @@ test('engine · 走通一轮：候选按相似度取，且**每轮最多嵌入 N
   assert.ok(first.candidates <= docs.length)
   assert.equal(calls.length, 3, '探测 1 次 + query 1 次 + 变更批次 1 次')
 
-  // 第二轮：已缓存的不再重算（有界 + 增量）
   const second = await engine.pass({ root: '/w', query: '排序', docs })
   assert.equal(second.cacheHits, SEM_EMBED_PER_PASS)
   assert.ok(second.embedded > 0, '池子里还没缓存的那些，这一轮继续补')
@@ -230,7 +210,6 @@ test('engine · 嵌入失败 ⇒ 明着回退（reason 如实，候选 0），�
     '/api/tags': okJson({}),
     '/api/embed': async (url, init) => {
       const input = JSON.parse(init.body).input
-      // 探测之后的第一次 embed 是 query；让它失败
       if (input.length === 1) return { status: 200, json: async () => ({ nope: true }) }
       return { status: 200, json: async () => ({ embeddings: [[1, 0]] }) }
     },

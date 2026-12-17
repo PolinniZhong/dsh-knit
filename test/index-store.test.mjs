@@ -1,14 +1,3 @@
-/**
- * Knit · **增量索引的持久层**（v0.22）的测试
- *
- * 这一层只回答一个问题：**「重启之后还能不能凭证据相信盘上那份索引」**。
- * 所以断言分成三组，分别对应模块头注释里的三条硬约束：
- *   · 不存正文 —— 记录形状里不许出现 `body`；
- *   · 按 canonical root 隔离 —— 同一个 `rel` 在两个工作区之间不许串；
- *   · 任何失败都不许抛进检索路径 —— 没有存储、开不起来、介质损坏一律空 Map。
- *
- * 「重启」的测法与 `control.test.mjs` 一致：**同一份介质 + 一个全新的后端**。
- */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
@@ -21,18 +10,14 @@ import {
 } from '../src/host/index-store.js'
 import { fakeStorageBackend } from './fixture.mjs'
 
-/* ── 工具 ─────────────────────────────────────────────── */
 
-/** 假存储后端（与 `control.test.mjs` 同一个形状，放在 `fixture.mjs` 里共用）。 */
 const fakeBackend = fakeStorageBackend
 
-/** 造一条合法记录。 */
 const recordOf = (rel, extra = {}) => ({
   root: '/w', rel, mtimeMs: 1000, size: 12, headHash: headHashOf(`# ${rel}`),
   title: rel, summary: '', refs: { md: [], any: [] }, ...extra,
 })
 
-/** 建一个临时目录（进程退出时清理）。 */
 const dirs = []
 function tempDir() {
   const dir = mkdtempSync(join(tmpdir(), 'knit-index-store-'))
@@ -45,7 +30,6 @@ process.on('exit', () => {
   }
 })
 
-/* ── 1 · 键与指纹：纯函数，先钉死 ─────────────────────── */
 
 test('relToKey：per-record 布局的键必须匹配 `[a-zA-Z0-9_-]+`，中文/斜杠/点都活得下来', () => {
   const rels = [
@@ -56,7 +40,6 @@ test('relToKey：per-record 布局的键必须匹配 `[a-zA-Z0-9_-]+`，中文/�
     const key = relToKey(rel)
     assert.match(key, /^[a-zA-Z0-9_-]*$/, `键 ${key} 不是安全的路径片段`)
   }
-  // 同一个 rel 一定映射到同一个键（索引靠它做身份）
   assert.equal(relToKey('a/b.md'), relToKey('a/b.md'))
   assert.notEqual(relToKey('a/b.md'), relToKey('a/b.md/'))
 })
@@ -69,9 +52,7 @@ test('recordKey：同一个 rel 在不同工作区必须是不同的键（否则
   assert.match(a, /^[a-zA-Z0-9_-]+$/, 'per-record 布局的键必须是安全路径片段')
   assert.equal(keyToRel(a), 'docs/a.md', '定长 root 指纹 ⇒ 无歧义还原')
   assert.equal(keyToRel(b), 'docs/a.md')
-  // 键的长度随 rel 增长，前缀恒为 16 个 hex
   assert.match(a.slice(0, 16), /^[0-9a-f]{16}$/)
-  // 还原：各种棘手的 rel 都要能原样取回来
   for (const rel of ['README.md', 'a b c/d.e.md', '文档/中文 名称.md', 'x/y/z/deep/file-1_2.md', '']) {
     assert.equal(keyToRel(recordKey('/w', rel)), rel, `rel=${rel} 必须能还原`)
   }
@@ -88,13 +69,11 @@ test('headHashOf：16 个 hex、确定、内容不同则不同', () => {
 test('recordMatches：缺指纹 / 元信息不符一律不可复用（不许只靠 mtime+size）', () => {
   const observed = { mtimeMs: 1000, size: 12, headHash: headHashOf('# a.md') }
   assert.equal(recordMatches(recordOf('a.md'), observed), true)
-  // 只有 mtime+size 对得上 —— 这正是 v0.21 的全部证据，v0.22 必须拒绝它
   assert.equal(recordMatches({ rel: 'a.md', mtimeMs: 1000, size: 12 }, observed), false)
   assert.equal(recordMatches(recordOf('a.md', { headHash: '' }), observed), false)
   assert.equal(recordMatches(recordOf('a.md', { mtimeMs: 999 }), observed), false)
   assert.equal(recordMatches(recordOf('a.md', { size: 13 }), observed), false)
   assert.equal(recordMatches(recordOf('a.md', { headHash: headHashOf('别的') }), observed), false)
-  // 畸形输入不抛
   for (const bad of [null, undefined, 0, 'x', []]) {
     assert.equal(recordMatches(bad, observed), false)
   }
@@ -110,7 +89,6 @@ test('canonicalRoot：展开符号链接；路径不存在时兜底原值不抛'
   assert.equal(canonicalRoot(join(dir, 'nope')), join(dir, 'nope'))
 })
 
-/* ── 2 · 元数据与隔离 ─────────────────────────────────── */
 
 test('open 的 descriptor 钉死布局与版本：per-record + version 3 + compatibleVersions [1, 2]', async () => {
   const backend = fakeBackend()
@@ -122,8 +100,6 @@ test('open 的 descriptor 钉死布局与版本：per-record + version 3 + compa
   assert.equal(descriptor.version, INDEX_VERSION)
   assert.equal(descriptor.layout, 'per-record')
   assert.deepEqual(descriptor.tables, INDEX_TABLES)
-  // v1（缺 headHash）/ v2（存 head 不存 refs）都必须读得进来，但会被 `refsShapeOk()`
-  // 或指纹检查挡在复用之外 ⇒ 下一轮重建 —— 升级不需要迁移代码。
   assert.deepEqual(descriptor.compatibleVersions, [1, 2])
   assert.equal(INDEX_UNIT, 'knit_index')
   assert.equal(INDEX_VERSION, 3)
@@ -143,7 +119,6 @@ test('持久化：写进去的索引能被「重启后」的新 store 读回来�
   assert.equal(second.reason, 'ok')
   assert.deepEqual([...rows.keys()].sort(), ['a.md', 'b.md'])
   assert.equal(rows.get('a.md').headHash, recordOf('a.md').headHash)
-  // 裁决 A + 修法 ①：正文与原文首部都不进索引，只留抽取结果
   for (const value of rows.values()) {
     assert.equal('body' in value, false, '索引记录里不许出现 body')
     assert.equal('head' in value, false, '索引记录里不许出现原文首部 head（修法 ①）')
@@ -180,7 +155,6 @@ test('隔离：符号链接工作区与真实路径是同一份索引（canonica
   await store.write(link, { put: [recordOf('a.md')], del: [] })
   await store.flush()
 
-  // 换个字符串形态（真实路径）去读，必须命中同一份记录 —— 否则索引会时灵时不灵
   const restarted = createIndexStore({ backend: fakeBackend(medium) })
   const viaReal = await restarted.read(real)
   assert.deepEqual([...viaReal.keys()], ['a.md'])
@@ -208,7 +182,6 @@ test('只写差量：一次 `put` 只碰一个键，取消是 `deleteRecord` 而
   assert.deepEqual(rows.get('b.md').refs.md, [{ raw: 'c.md', line: 3 }])
 })
 
-/* ── 3 · 降级：任何失败都不许抛进检索路径 ─────────────── */
 
 test('降级：没有存储时功能是空转，但必须说清理由，且绝不抛', async () => {
   for (const backend of [null, undefined, {}, { kv: {} }]) {
@@ -219,7 +192,6 @@ test('降级：没有存储时功能是空转，但必须说清理由，且绝�
     assert.equal(await store.write('/w', { put: [recordOf('a.md')], del: [] }), false)
     assert.equal(await store.flush(), false)
   }
-  // 显式传 null 也要走降级（`apply()` 启动那一刻就是 null）
   assert.equal(createIndexStore(null).reason, 'no-storage')
 })
 
@@ -255,14 +227,11 @@ test('降级：表里混着别的工作区与畸形记录时，只挑得出来�
   assert.deepEqual([...rows.keys()], ['a.md', 'b.md'], '缺 headHash 的记录仍要读进来（由复用判定去拒）')
 })
 
-/* ── 4 · 清理：遗留键不许永远留在盘上（清理补丁）────────── */
 
 test('清理：键与记录不同源的遗留记录只在下一次写盘时顺手删掉，且绝不碰新格式键', async () => {
   const root = '/w'
   const shortLegacy = relToKey('legacy.md')
   const foreignLegacy = relToKey('outside.md')
-  // 反例：长度 > 16 且前 16 个字符恰好都是 hex —— **只看前缀**会把它当成新格式、
-  // 于是永远不清；加上「解回来必须等于 row.rel」才判得出来。这里它指向另一个 rel。
   const hexPrefixed = `0123456789abcdef${relToKey('other.md')}`
   assert.equal(keyToRel(hexPrefixed), 'other.md', '夹具自证：它确实不是 trap.md 的键')
   const good = recordKey(root, 'a.md')
@@ -280,7 +249,6 @@ test('清理：键与记录不同源的遗留记录只在下一次写盘时顺�
   const backend = fakeBackend(medium)
   const store = createIndexStore({ backend })
 
-  // 读**不动盘**：老记录仍然读得进来（由复用判定去拒），只是被记进清理队列。
   const rows = await store.read(root)
   assert.deepEqual([...rows.keys()].sort(), ['a.md', 'legacy.md', 'trap.md'])
   assert.equal(backend.writes.length, 0, '读不许写盘')
@@ -297,7 +265,6 @@ test('清理：键与记录不同源的遗留记录只在下一次写盘时顺�
   assert.equal(medium.tables[INDEX_TABLES[0]][shortLegacy], undefined)
   assert.equal(medium.tables[INDEX_TABLES[0]][good].rel, 'a.md', '新格式记录原样保留')
 
-  // 幂等：下一轮读到的是干净的键集合，再写一次不会重复删也不会重复计数。
   await store.read(root)
   await store.write(root, { put: [recordOf('c.md')], del: [] })
   await store.flush()

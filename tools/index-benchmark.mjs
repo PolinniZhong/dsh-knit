@@ -61,15 +61,6 @@ import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 
-// ⚠️ **不要在这里写 `import { readFile } from 'node:fs/promises'`**。
-//
-// ESM 对 builtin 的命名空间是**在第一次被导入时定型**的：一旦在装计数钩子之前
-// 建立了这个命名空间，之后再去原地改写 `fs.promises` 上的方法，插件里的
-// `import { readFile } from 'node:fs/promises'` 也**看不到**改动 —— 计数会恒为 0，
-// 而且不报错（实测过，别再走一遍）。
-//
-// 所以本工具自己走 CJS：`createRequire` 取一次，解构成普通引用。副作用正好是想要的
-// —— 工具自己的 fs 调用**不计入**，计数里只有插件的。
 const nodeRequire = createRequire(import.meta.url)
 const {
   mkdir, readFile, writeFile, readdir, rm, stat, utimes, rename, unlink, mkdtemp,
@@ -79,9 +70,7 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const INDEX_JS = join(HERE, '..', 'src', 'host', 'index.js')
 const INDEX_STORE_JS = join(HERE, '..', 'src', 'host', 'index-store.js')
 
-/* ── 合成语料（确定性）───────────────────────────────── */
 
-/** 每个主题：一个真词 + 一段只有这一篇才讲的正文。与 `scale-benchmark.mjs` 同风格。 */
 const TOPICS = [
   ['排序算法', '相关性打分用 BM25，引入 IDF 抑制高频词，加上长度归一化与 k1 饱和'],
   ['键盘导航', '方向键移动即预览，回车切换展开，Esc 收起，焦点环用中性描边'],
@@ -103,49 +92,14 @@ const NOISE = [
   '讨论过几次但没有结论，先记在这里以后再看',
 ]
 
-/** 固定 mtime 的基准时刻（秒）。**不随运行时间变化** ⇒ 结果可复现。 */
 const BASE_SECONDS = Math.floor(Date.UTC(2026, 0, 1) / 1000)
 
-/**
- * `--pad <bytes>` 给每篇正文尾部补的填充字节数。
- *
- * 为什么需要这个旋钮：默认合成语料每篇只有约 260 B，**解析与读取的成本小到看不出来**，
- * 于是「索引省掉的那部分」在墙钟上只剩 1.1–1.2× —— 真实的 Markdown / 源码是几 KB 到几十 KB，
- * 省掉的是**正比于文件大小**的那一段（整读 + 解码 + 小写化 + 重解析）。这个旋钮就是用来
- * 把「省下来的量随时间增长」从一句论证变成一次测量，而不是拿来把数字调好看。
- */
 let PAD_BYTES = 0
 
-/**
- * `--scansort time|relevance`（默认 `relevance`）—— worker 里那一次 `scan()` 用哪种序。
- *
- * 两种序的取数路径**不一样**，所以必须分开测：
- *   · `relevance` 需要**整篇正文**（BM25 的 `df` / `avgdl` 是正文的函数）⇒ 走 `hydrateBodies()`；
- *   · `time` 不需要正文 ⇒ 完全吃索引里的 title / summary / 有界首部。
- * 默认面板用的就是 `relevance`（`src/client/client.js:1721`），所以这一项不能只测一种。
- */
 let SCAN_SORT = 'relevance'
 
-/**
- * `--shape collect|scan`（默认 `collect`）—— worker 的**测量形状**。
- *
- *   · `collect`（默认，历史形状）：先单独跑一次 `collectDocs()` 并计时，再跑一次
- *     `scan()`。好处是能把「语料阶段」与「整条检索」拆开看；代价是那次 `scan()` 会
- *     吃到前面 `collectDocs()` 留下的**进程内缓存**，于是它**低估**真实生产耗时。
- *   · `scan`（生产形状）：一次检索就是一个新进程里的第一次取数 —— 不预热、不单独
- *     跑 `collectDocs`，`scan(ms)` 那一列就是用户真正等的那个数。
- *
- * 修法 ②（`scan()` 在相关序下不查索引）之后，两种形状的差别是**结论性**的：
- * 相关序在生产形状下与 v0.21 同口径，而历史形状会把索引装载记在 collect 那一列。
- */
 let SHAPE = 'collect'
 
-/**
- * 第 i 篇的正文。末尾的 `<!--rev:A-->` 是给 `stale` 场景留的**等长改写位**。
- * @param {number} i - 文件序号
- * @param {boolean} isCode - 是否代码文件
- * @returns {string} 文件内容
- */
 function contentOf(i, isCode, rev = 'A') {
   const [title, body] = TOPICS[i % TOPICS.length]
   const pad = PAD_BYTES > 0 ? `${'填充段落，用来让文件接近真实大小。'.repeat(Math.ceil(PAD_BYTES / 18)).slice(0, PAD_BYTES)}\n\n` : ''
@@ -155,19 +109,12 @@ function contentOf(i, isCode, rev = 'A') {
   return `# ${title} ${i}\n\n${body}\n\n## 细节\n\n第 ${i} 篇。${NOISE[i % NOISE.length]}\n\n${pad}- 要点一\n- 要点二\n\n<!--rev:${rev}-->\n`
 }
 
-/** 第 i 篇的相对路径：每 50 篇一个桶目录（与 `MAX_DIRS` 的关系因此可观察）。 */
 function relOf(i) {
   const bucket = `mod${String(Math.floor(i / 50)).padStart(3, '0')}`
   const ext = i % 5 === 3 ? '.js' : '.md'
   return `${bucket}/f${String(i).padStart(5, '0')}${ext}`
 }
 
-/**
- * 造一个合成工作区（幂等：已存在且数量对得上就直接返回）。
- * @param {string} root - 工作区根
- * @param {number} n - 文件数
- * @returns {Promise<number>} 实际写入的文件数
- */
 async function generate(root, n) {
   await mkdir(root, { recursive: true })
   let written = 0
@@ -183,19 +130,7 @@ async function generate(root, n) {
   return written
 }
 
-/* ── 假后端：忠实镜像 `dsh-storage-json` 的 `per-record` 磁盘布局 ──────
- *
- * 为什么不用真的 `@deepseek-ai/dsh-storage-json`：它**从 knit 里不可解析**
- * （`ERR_MODULE_NOT_FOUND`，它是 DSH 宿主的依赖）。所以这里按它的真实布局写一份
- * 最小镜像：`<root>/<unit>/<table>/<key>.json`，写盘走 `tmp + rename` 原子替换，
- * 同名 unit 未关闭再 open 会 reject —— 都是那个后端真实的行为。
- */
 
-/**
- * @param {string} root - 存储根目录
- * @param {{failOpen?: boolean}} [options] - `failOpen` 让 `open()` 抛错（模拟介质不可用）
- * @returns {{kv: object, opened: Set<string>}} 后端
- */
 function makeDiskBackend(root, options = {}) {
   const opened = new Set()
   const unitDir = (name, table) => join(root, name, table)
@@ -227,8 +162,6 @@ function makeDiskBackend(root, options = {}) {
                 try {
                   rows[key] = JSON.parse(await readFile(join(dirs[table], file), 'utf8'))
                 } catch {
-                  // 坏记录当不存在 —— 与真实后端「无法解析就报 malformed-medium」的
-                  // **降级效果**一致：这一条重建，其余记录照常可用。
                 }
               }
               tables[table] = rows
@@ -245,7 +178,6 @@ function makeDiskBackend(root, options = {}) {
             try {
               await unlink(join(dirs[table], `${key}.json`))
             } catch {
-              // 幂等：删不存在的键是 no-op。
             }
           },
           async setGlobal() {},
@@ -258,13 +190,7 @@ function makeDiskBackend(root, options = {}) {
   }
 }
 
-/* ── fs 计数钩子（必须在插件被 import 之前装好）────────── */
 
-/**
- * 给 `fs.promises` 的 `stat/readFile/readdir` 与 `fs` 的 `readFileSync` 装计数。
- * **原地改写 `require('node:fs/promises')` 返回的那个对象**，并返回计数容器。
- * @returns {{stat:number, readFile:number, readdir:number, readFileSync:number, bytes:number}}
- */
 function installFsCounters() {
   const realFs = nodeRequire('node:fs')
   const realFsp = nodeRequire('node:fs/promises')
@@ -292,13 +218,7 @@ function installFsCounters() {
   return counts
 }
 
-/* ── 子进程：worker ───────────────────────────────────── */
 
-/**
- * worker：在**全新进程**里跑一个场景，输出一行 `@@RESULT@@ {json}`。
- * @param {Record<string,string>} flags - 命令行开关
- * @returns {Promise<void>} 无
- */
 async function worker(flags) {
   const counts = installFsCounters()
   const plugin = await import(pathToFileURL(INDEX_JS).href)
@@ -331,9 +251,6 @@ async function worker(flags) {
 
   if (scenario !== 'nostorage' && SHAPE === 'collect') {
     const backend = makeDiskBackend(storeRoot, { failOpen: scenario === 'openfail' })
-    // 先读一次盘，把「盘上到底有没有可用记录」也报出来 —— 否则「没复用」和
-    // 「存储没接上」在看板上长得一模一样（都是 reused=0），那是没法排查的。
-    // 同一实例的 `openUnit()` 是记忆化的，所以这次探测不会占掉后面那次 open。
     const store = storeMod.createIndexStore({ backend })
     try {
       out.storeRows = (await store.read(root)).size
@@ -345,8 +262,6 @@ async function worker(flags) {
     setIndexRegistry(null)
   }
   if (SHAPE !== 'collect') {
-    // 生产形状：存储照常挂上（`apply()` 就是这么做的），但**不去读它** ——
-    // 一轮相关检索本来就不该碰索引（修法 ②），把它读进来会把账记错。
     const backend = makeDiskBackend(storeRoot, { failOpen: scenario === 'openfail' })
     const store = storeMod.createIndexStore({ backend })
     setIndexRegistry(scenario === 'nostorage' ? null : store)
@@ -361,15 +276,10 @@ async function worker(flags) {
     const collected = SHAPE === 'scan' ? null : await plugin.collectDocs(root)
     const t1 = now()
     if (SHAPE !== 'scan') out.ms.collect = Math.round((t1 - t0) * 100) / 100
-    // **语料阶段的读数**：这才是 v0.22 要优化的那一段。`scan()` 内部会再扫一次，
-    // 那一次的复用主要来自进程内 `cache`（`cached`），与索引复用是两件事。
     out.indexCollect = indexStatsFor(root) || null
-    // **语料阶段自己的 fs 计数**：整个 worker 的累计值里混着 `scan()` 的正文补水
-    // （那是裁决 A 记下的代价，不是索引的收益），不拆开就看不出「索引省掉的是哪一段」。
     for (const key of Object.keys(counts)) {
       out.fsCollect[key] = counts[key] - (fsBefore[key] || 0)
     }
-    // 生产形状下不单独跑 `collectDocs` ⇒ 这里没有可报的语料读数（表格里显示 `-`）。
     out.collected = collected ? {
       docs: collected.docs.length,
       code: collected.code.length,
@@ -382,9 +292,6 @@ async function worker(flags) {
       : await plugin.scan(root, 20, { sort: 'relevance', query, kind: 'context' })
     const a1 = now()
     out.ms.scan = Math.round((a1 - a0) * 100) / 100
-    // 生产形状下「语料阶段」就是这一次检索自己的取数 —— 索引列因此描述它，不是描述预热。
-    // `c.*` 计数同理要在检索之后重算：它是拿 `fsBefore` 减出来的，而 `--shape scan`
-    // 根本没有「单独的 collectDocs」那一段。
     if (SHAPE === 'scan') {
       out.indexCollect = indexStatsFor(root) || null
       for (const key of Object.keys(counts)) {
@@ -405,7 +312,6 @@ async function worker(flags) {
       related: pack.related || [],
     }))
 
-    // 第二个场景在同一进程里再跑一次（`warm2`）—— 对照「进程内 cache 早就兑现的部分」。
     if (flags.two === '1') {
       const b0 = now()
       await plugin.collectDocs(root)
@@ -426,23 +332,11 @@ async function worker(flags) {
   process.stdout.write(`@@RESULT@@ ${JSON.stringify(out)}\n`)
 }
 
-/**
- * 稳定的短哈希（parity 对比用；不是密码学用途）。
- * @param {string} text - 输入
- * @returns {string} 16 个 hex 字符
- */
 function hashOf(text) {
-  // 只用来比「两次是否逐字节相同」，不需要密码学强度，但也不值得另写一份 ——
-  // 直接用内置 sha256，省得引入「基准与插件算法不同」的怀疑。
   const { createHash } = nodeRequire('node:crypto')
   return createHash('sha256').update(text, 'utf8').digest('hex').slice(0, 16)
 }
 
-/**
- * 跑一个场景（起一个子进程）。
- * @param {object} spec - `{root, store, scenario, budget, two, shape}`
- * @returns {Promise<object>} worker 的结果
- */
 function runWorker(spec) {
   const args = [fileURLToPath(import.meta.url), '--worker',
     '--root', spec.root, '--store', spec.store, '--scenario', spec.scenario]
@@ -450,7 +344,6 @@ function runWorker(spec) {
   if (spec.two) args.push('--two', '1')
   if (PAD_BYTES > 0) args.push('--pad', String(PAD_BYTES))
   if (SCAN_SORT !== 'relevance') args.push('--scansort', SCAN_SORT)
-  // 每个场景可以覆盖形状：`--shape scan` 需要一个**独立进程**先把索引建好。
   const shape = spec.shape || SHAPE
   if (shape !== 'collect') args.push('--shape', shape)
   return new Promise((resolve) => {
@@ -470,32 +363,21 @@ function runWorker(spec) {
   })
 }
 
-/* ── 场景编排 ─────────────────────────────────────────── */
 
-/** 由场景造出来的、基线里没有的文件（恢复基线时要删掉）。 */
 const STRAY_FILES = ['mod000/zzz-new.md', 'mod000/renamed-00002.md']
 
-/** 会改动工作区的场景 —— 之后必须先恢复基线。 */
 const MUTATING = new Set(['touch', 'add', 'del', 'rename', 'stale', 'corrupt'])
 
-/**
- * 把工作区恢复成基线：重写全部文件（mtime 也是固定的）、删掉场景造出来的多余文件。
- * @param {string} root - 工作区根
- * @param {number} n - 文件数
- * @returns {Promise<void>} 无
- */
 async function restoreBaseline(root, n) {
   for (const rel of STRAY_FILES) {
     try {
       await unlink(join(root, rel))
     } catch {
-      // 不存在就是干净的。
     }
   }
   await generate(root, n)
 }
 
-/** 场景 → 准备动作（在父进程里改磁盘，然后 worker 去看）。 */
 const PREPARE = {
   cold: async () => {},
   warm: async () => {},
@@ -517,7 +399,6 @@ const PREPARE = {
     await rename(join(root, relOf(2)), join(root, STRAY_FILES[1]))
   },
   stale: async (root) => {
-    // 内容变了，但**字节长度与 mtime 都不变** —— 元信息骗得过，指纹骗不过。
     const abs = join(root, relOf(0))
     const before = await stat(abs)
     await writeFile(abs, contentOf(0, false, 'B'))
@@ -538,13 +419,6 @@ const PREPARE = {
   parity: async () => {},
 }
 
-/**
- * 一个规模上的全套场景。
- * @param {string} base - 临时根
- * @param {number} n - 文件数
- * @param {boolean} keep - 是否保留
- * @returns {Promise<Array<object>>} 每个场景的结果
- */
 async function runSize(base, n, keep) {
   const root = join(base, `ws${n}`)
   const store = join(base, `store${n}`)
@@ -555,18 +429,12 @@ async function runSize(base, n, keep) {
 
   for (const scenario of ['cold', 'warm', 'warm2', 'touch', 'add', 'del', 'rename']) {
     if (scenario === 'cold') {
-      // 冷启动：空存储 + 全新进程。必须先清盘，否则「建索引」这一行会变成「读索引」。
       await rm(store, { recursive: true, force: true })
     } else if (dirty) {
-      // 工作区被上一个场景改过 ⇒ 先恢复基线（固定 mtime，所以索引仍然对得上）。
       await restoreBaseline(root, n)
       dirty = false
     }
     if (SHAPE === 'scan' && scenario !== 'cold' && !built) {
-      // 生产形状：索引是**上一次会话**留下的。用一个独立进程先把它建好（不计时、不进读数），
-      // 否则 `warm` 场景里根本没有暖索引可复用；而且必须用独立进程建 —— 建索引会在测量
-      // 进程里留下进程内缓存，那样 `warm` 与 `nostorage` 就不可比了。
-      // 放在 `PREPARE` **之前**：`stale` 依赖「索引里存的是改写前的内容」。
       await runWorker({ root, store, scenario: 'cold', budget: null, two: false, shape: 'collect' })
       built = true
     }
@@ -579,7 +447,6 @@ async function runSize(base, n, keep) {
     results.push(out)
   }
 
-  // 只在 1000 规模上跑检查类场景（够说明问题，又不让基准变慢）。
   if (n === 1000) {
     for (const scenario of ['stale', 'corrupt', 'openfail', 'nostorage']) {
       if (dirty) {
@@ -587,7 +454,6 @@ async function runSize(base, n, keep) {
         dirty = false
       }
       if (scenario === 'openfail' || scenario === 'nostorage') {
-        // 这两种根本不依赖盘上已有索引：一个打不开、一个没有存储。
         await rm(store, { recursive: true, force: true })
       }
       await PREPARE[scenario](root, store)
@@ -598,8 +464,6 @@ async function runSize(base, n, keep) {
       results.push(out)
     }
 
-    // parity：同一语料、同一任务，索引开 / 关在**两个独立进程**里各跑一次，
-    // 比 Context Pack 的成员与顺序是否逐字节一致（提示词 §6 最后一条）。
     await restoreBaseline(root, n)
     await rm(store, { recursive: true, force: true })
     await runWorker({ root, store, scenario: 'cold', budget: null })
@@ -620,16 +484,7 @@ async function runSize(base, n, keep) {
   return results
 }
 
-/* ── 两个专题实验 ─────────────────────────────────────── */
 
-/**
- * `--dir-mtime`：APFS 目录 mtime 是否向上传播。
- *
- * 这个实验决定了一件关键设计：能不能「一个 stat 判全树是否变化」。结论是**不能**
- * —— 目录 mtime 只在**直接父目录**上更新，不向上传播，所以对账必须**按目录逐级**做。
- * @param {string} base - 临时根
- * @returns {Promise<object>} 实验读数
- */
 async function dirMtimeExperiment(base) {
   const root = join(base, 'dirmtime')
   await rm(root, { recursive: true, force: true })
@@ -675,13 +530,6 @@ async function dirMtimeExperiment(base) {
   }
 }
 
-/**
- * `--phases`：语料阶段（`collectDocs`）与整条相关检索（`scan`）的耗时占比。
- * 用来说明「v0.22 优化的是哪一段、那一段占多少」。
- * @param {string} base - 临时根
- * @param {number[]} sizes - 规模列表
- * @returns {Promise<Array<object>>} 每个规模的读数
- */
 async function phasesExperiment(base, sizes) {
   const plugin = await import(pathToFileURL(INDEX_JS).href)
   const rows = []
@@ -696,7 +544,6 @@ async function phasesExperiment(base, sizes) {
     const t1 = now()
     await plugin.scan(root, 20, { sort: 'relevance', query: '排序算法 相关性打分 IDF', kind: 'context' })
     const t2 = now()
-    // 再跑一轮（热）—— 分成「热语料」与「热检索」两段。
     const t3 = now()
     await plugin.collectDocs(root)
     const t4 = now()
@@ -713,20 +560,11 @@ async function phasesExperiment(base, sizes) {
   return rows
 }
 
-/** 保留两位小数。 */
 function round(ms) {
   return Math.round(ms * 100) / 100
 }
 
-/* ── 输出 ─────────────────────────────────────────────── */
 
-/**
- * 一行结果 → 表格行的数据。
- *
- * ⚠️ `readFiles` / `reused` / `cached` 取的是**语料阶段**（`collectDocs`）那一次的读数，
- * 不是 `scan()` 里第二次扫描的 —— 后者主要命中进程内 `cache`，混进来会把 v0.20 就有的
- * 能力算成这一版的收益。
- */
 function summarize(row) {
   const fs = row.fs || {}
   const fsCollect = row.fsCollect && Object.keys(row.fsCollect).length ? row.fsCollect : fs
@@ -737,12 +575,10 @@ function summarize(row) {
     collectMs: row.ms && row.ms.collect != null ? row.ms.collect : null,
     collect2Ms: row.ms && row.ms.collect2 != null ? row.ms.collect2 : null,
     scanMs: row.ms && row.ms.scan != null ? row.ms.scan : null,
-    // 语料阶段（`collectDocs`）：这才是 v0.22 要优化的那一段
     stat: fsCollect.stat || 0,
     readFile: fsCollect.readFile || 0,
     readdir: fsCollect.readdir || 0,
     kib: Math.round(((fsCollect.bytes || 0) / 1024) * 10) / 10,
-    // 整个 worker 的 readFile：含 `scan()` 里的正文补水（裁决 A 的已知代价）
     wholeRead: fs.readFile || 0,
     wholeKib: Math.round(((fs.bytes || 0) / 1024) * 10) / 10,
     storeRows: row.storeRows,
@@ -761,7 +597,6 @@ function summarize(row) {
   }
 }
 
-/** 打印主表。 */
 function printTable(rows) {
   const head = [
     'size', 'scenario', 'collect(ms)', 'collect2(ms)', 'scan(ms)',
@@ -783,18 +618,11 @@ function printTable(rows) {
   for (const row of body) console.log(line(row))
 }
 
-/** 空值 → `-`。 */
 function fmt(value) {
   return value == null ? '-' : String(value)
 }
 
-/* ── 入口 ─────────────────────────────────────────────── */
 
-/**
- * 解析 `--flag value` 与 `--bool`。
- * @param {string[]} argv - `process.argv.slice(2)`
- * @returns {Record<string,string>} 开关表（布尔开关值为 `'1'`）
- */
 function parseArgs(argv) {
   const flags = {}
   for (let i = 0; i < argv.length; i += 1) {

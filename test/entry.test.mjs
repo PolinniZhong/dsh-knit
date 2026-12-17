@@ -1,14 +1,3 @@
-/**
- * 会话入口按钮测试。
- *
- * 背景：产物卡片「打开」右侧「更多」菜单加不了第三项（官方硬编码）。
- * 替代方案是在官方留出的 **list 座位**上挂一个入口按钮：
- *   - conversation.session.header.utilities  （会话头部右侧，右侧栏按钮旁边）
- *
- * 只挂这一处：输入框工具行那处实测「太刻意」，已去掉（回归用例见文件末尾）。
- *
- * 跑法：node --test test/
- */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -18,13 +7,7 @@ const harness = createHarness()
 const React = globalThis.__knitReact
 const h = React.createElement
 
-/* ── 脚手架 ─────────────────────────────────────────── */
 
-/**
- * 造一个假的 cordis 上下文。
- * @param {object} services - 可用服务表（sidebarRight / betterSidebar / slots）
- * @returns {{ctx: object, log: object}} 上下文与记录
- */
 function fakeCtx(services = {}) {
   const log = { slots: [], tabs: [], bsTabs: [], effects: [] }
   const { locale, registered } = makeLocale({ active: services.locale || 'zh' })
@@ -55,7 +38,6 @@ function fakeCtx(services = {}) {
   return { ctx, log, registered }
 }
 
-/* ── openKnitPanel：宿主解析 ────────────────────────── */
 
 test('openKnitPanel：优先用官方右侧栏 openTab(kind)', () => {
   const { exports } = loadClientModule()
@@ -112,7 +94,6 @@ test('openKnitPanel：宿主服务存在但没有 openTab 时不误判成功', (
   assert.equal(openKnitPanel({ get: () => ({}) }), false)
 })
 
-/* ── 入口按钮组件 ───────────────────────────────────── */
 
 test('入口按钮：渲染一个可点按钮，带无障碍标签', () => {
   const { exports } = loadClientModule()
@@ -127,7 +108,6 @@ test('入口按钮：渲染一个可点按钮，带无障碍标签', () => {
   assert.equal(btn.type, 'button')
   assert.equal(btn.props['aria-label'], 'Knit 最近文档')
 
-  // 图标是 mono SVG（不再是毛球 emoji）；渲染细节由 test/icon.test.mjs 覆盖
   const svg = nodes.find((n) => n.type === 'svg')
   assert.ok(svg, '按钮里应是 SVG 图标')
 })
@@ -164,17 +144,7 @@ test('入口按钮：没有宿主时点击不抛错', () => {
   assert.doesNotThrow(() => btn.props.onClick({ preventDefault() {}, stopPropagation() {} }))
 })
 
-/* ── 注册：两处座位 ─────────────────────────────────── */
 
-/**
- * 从全部座位注册里挑出入口按钮那两条。
- *
- * 右侧栏的 tab body/title 也走同一个 slots，所以必须按 id 过滤，
- * 不能拿 log.slots 的总数当断言。
- *
- * @param {object} log - fakeCtx 的记录
- * @returns {object[]} 入口按钮的注册
- */
 function entryRegs(log) {
   return log.slots.filter((s) => s.opts.id === 'knit:entry')
 }

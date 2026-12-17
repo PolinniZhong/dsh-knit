@@ -40,11 +40,6 @@ import {
   KIND_IGNORED,
 } from '../src/host/classification.js'
 
-/**
- * 第一批支持的后缀 → 期望的语言标识（与需求 §4 逐条对应）。
- * 刻意**手写**这张表而不用 `CODE_LANGUAGES` 反推：用被测数据构造期望，
- * 表本身改坏了测试也会跟着改坏，那就什么都没测到。
- */
 const SUPPORTED = [
   ['app.js', 'javascript'],
   ['app.mjs', 'javascript'],
@@ -65,7 +60,6 @@ const SUPPORTED = [
   ['run.zsh', 'shell'],
 ]
 
-/** 明确**不支持**的后缀（需求 §5）—— 必须是 `ignored`，不能是 code。 */
 const UNSUPPORTED = ['main.go', 'lib.rs', 'App.java', 'Main.kt', 'core.c', 'core.cpp',
   'core.h', 'core.hpp', 'Program.cs', 'index.php', 'app.rb', 'App.swift', 'schema.sql']
 
@@ -90,7 +84,6 @@ test('classification: 支持范围外的源码后缀一律 ignored，不偷渡�
     assert.equal(info.contextual, false, `${name} 不能进 Context Pack`)
     assert.equal(info.previewable, false, `${name} 不给预览（没有语言渲染器，也不做纯文本兜底）`)
   }
-  // 名单本身也要对得上：测试表和实现表不能各说各话。
   for (const name of UNSUPPORTED) {
     const ext = name.slice(name.lastIndexOf('.') + 1)
     assert.ok(UNSUPPORTED_CODE_EXTENSIONS.has(ext), `${ext} 应该在 UNSUPPORTED_CODE_EXTENSIONS 里`)
@@ -113,7 +106,6 @@ test('classification: 图片 / 视频可预览可列出，但不进检索、不�
     assert.equal(info.kind, kind, `${name} 的 kind`)
     assert.equal(info.language, null, `${name} 没有语言标识`)
     assert.equal(info.previewable, true, `${name} 可预览（走 /api/raw）`)
-    // 这两条是 v0.19 的**向后兼容钉**：媒体行为一个字都没变。
     assert.equal(info.searchable, false, `${name} 不进 BM25 语料`)
     assert.equal(info.contextual, false, `${name} 不进 Context Pack`)
   }
@@ -127,7 +119,6 @@ test('classification: .map 是 generated —— 能预览，但不进检索 / �
   assert.equal(info.searchable, false, '**绝不能**进 BM25 语料')
   assert.equal(info.contextual, false, '**绝不能**成为 Primary / Supporting / Related')
   assert.equal(info.generated, true)
-  // 大写扩展名与路径形式也要认
   assert.equal(classifyFile('dist/App.JS.MAP').sourceMap, true)
 })
 
@@ -141,7 +132,6 @@ test('classification: minified / bundle / generated 产物全部是 generated，
     assert.equal(info.contextual, false, `${name} 不能进 Context Pack`)
     assert.equal(info.previewable, true, `${name} 用户主动打开时仍然能看（Context eligibility ≠ 文件可见性）`)
   }
-  // 反例：这些后缀没被规则误伤。
   assert.equal(classifyFile('minify.js').kind, KIND_CODE, 'minify.js 不是压缩产物')
   assert.equal(classifyFile('bundle.js').kind, KIND_CODE, 'bundle.js（无前缀）仍是普通代码')
   assert.equal(classifyFile('generated.js').kind, KIND_CODE, 'generated.js（无前缀）仍是普通代码')
@@ -156,7 +146,6 @@ test('classification: 锁文件按文件名判定（扩展名是 json，只看�
     assert.equal(info.searchable, false, `${name} 不能进语料`)
     assert.equal(info.contextual, false, `${name} 不能进上下文`)
   }
-  // 反例：普通 json 与不锁的 yaml 不受影响。
   assert.equal(classifyFile('tsconfig.json').kind, KIND_CODE)
   assert.equal(classifyFile('docker-compose.yaml').kind, KIND_CODE)
 })
@@ -181,10 +170,8 @@ test('classification: 大小写与路径形式不影响判定', () => {
 })
 
 test('classification: 判定顺序是契约的一部分（生成规则必须压过代码白名单）', () => {
-  // app.min.js 的后缀也是 js，规则顺序反了它就会变成一篇「正经代码」。
   assert.equal(CODE_LANGUAGES.get('js'), 'javascript', '前提：js 确实在代码白名单里')
   assert.equal(classifyFile('app.min.js').kind, KIND_GENERATED)
-  // package-lock.json 的后缀也是 json。
   assert.equal(CODE_LANGUAGES.get('json'), 'json', '前提：json 确实在代码白名单里')
   assert.equal(classifyFile('package-lock.json').kind, KIND_GENERATED)
 })
@@ -195,11 +182,6 @@ test('classification: isContextKind / isPreviewKind 与 classifyFile 的能力�
     const info = classifyFile(name)
     assert.equal(isContextKind(info.kind), info.contextual,
       `${name}：isContextKind 必须与 contextual 一致`)
-    /* ⚠️ `previewable` 与 `isPreviewKind()` **不是同一件事**，别把它们等同起来：
-       - `previewable`：用户能不能看到它。图片 / 视频为真 —— 走 `/knit/api/raw`。
-       - `isPreviewKind()`：`/knit/api/doc`（**按路径读文件**的接口）放不放行。
-         媒体走 /raw，不经 /doc；`ignored` 两边都拒。这条边界是安全属性，不是能力描述。
-       所以媒体是「previewable 为真、isPreviewKind 为假」。 */
     const isMedia = info.kind === KIND_IMAGE || info.kind === KIND_VIDEO
     assert.equal(isPreviewKind(info.kind), info.previewable && !isMedia,
       `${name}：isPreviewKind 必须与「previewable 且不走 /api/raw」一致`)
@@ -208,12 +190,10 @@ test('classification: isContextKind / isPreviewKind 与 classifyFile 的能力�
       assert.equal(isPreviewKind(info.kind), false, `${name}：媒体不经 /api/doc`)
     }
   }
-  // 只有文档与代码能进上下文 —— 这一版的核心边界。
   assert.equal(isContextKind(KIND_GENERATED), false)
   assert.equal(isContextKind(KIND_IMAGE), false)
   assert.equal(isContextKind(KIND_VIDEO), false)
   assert.equal(isContextKind(KIND_IGNORED), false)
-  // 只有文本类产物能被 /api/doc 读出来。
   assert.equal(isPreviewKind(KIND_DOCUMENT), true)
   assert.equal(isPreviewKind(KIND_CODE), true)
   assert.equal(isPreviewKind(KIND_GENERATED), true, '.map 要能点开看（需求 §6）')
@@ -221,8 +201,6 @@ test('classification: isContextKind / isPreviewKind 与 classifyFile 的能力�
 })
 
 test('architecture: 扩展名知识只住在 classification.js，不许散落回 scanner / UI', async () => {
-  // 这一条守的不是行为，是**结构**。没有它，上面那些边界会被下一个
-  // 「顺手在 client 里加一个 if (name.endsWith('.map'))」拆掉。
   const files = ['../src/host/index.js', '../src/client/client.js']
   const literals = ["'.ts'", "'.tsx'", "'.jsx'", "'.py'", "'.json'", "'.yaml'",
     "'.yml'", "'.scss'", "'.map'", "'.min.js'", "'.bundle.js'", "'.generated.js'"]

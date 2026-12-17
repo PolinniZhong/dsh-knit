@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Knit · 指令文件预算闸门 + 指令载荷自检（v0.20 分层改造的配套工具）
  *
@@ -70,10 +69,8 @@ export const LIMITS = {
   host: HOST_CAP_SOURCE.bytes, // 生效 · 宿主 maxBytes（出处见 HOST_CAP_SOURCE）
 }
 
-/** 余量预警线（B）：低于它打黄灯；加 `--strict` 才当成红。`host` 那条量的是**真实余量**。 */
 export const FLOOR = { l0: 512, l1: 2 * 1024, sum: 4 * 1024, host: 4 * 1024 }
 
-/** 真实余量的**半年目标**（2026-10-09 用户拍板的阶梯：先 ≥4 KiB，半年内到 16 KiB）。不作为闸门，只打状态。 */
 export const HOST_TARGET = 16 * 1024
 
 export const FILES = {
@@ -132,7 +129,6 @@ export function measure() {
     floor: FLOOR,
     headroom,
     headroomToHost,
-    // 生效上限那一侧（真实余量）：floor 是「先达标」，target 是「半年内」
     host: {
       limit: LIMITS.host,
       source: HOST_CAP_SOURCE,
@@ -152,11 +148,6 @@ export function measure() {
   }
 }
 
-/**
- * 状态类断言：拿 `knit/package.json` 当唯一真源，反查**注入载荷**里有没有漂移。
- * 只查能确定性推导的三件事，宁可少查也不猜 —— 历史数字满仓库都是（517/517、532/532…），
- * 模糊扫描只会误报，所以只扫 L0/L1 这两份「不许出现历史」的文件。
- */
 export function claims(expectTests) {
   const manifest = JSON.parse(textOf(MANIFEST) || '{}')
   const docs = { l0: textOf(FILES.l0) || '', l1: textOf(FILES.l1) || '' }
@@ -177,7 +168,6 @@ export function claims(expectTests) {
 
   const counts = []
   for (const key of ['l0', 'l1']) {
-    // 只认两位以上的 N/N：`aspect-ratio:1/1` 这类 CSS 字面量不是测试数（真报过一次）。
     for (const m of docs[key].matchAll(/(\d{2,4})\s*\/\s*(\d{2,4})/g)) if (m[1] === m[2]) counts.push(Number(m[1]))
   }
   const uniq = [...new Set(counts)]
@@ -208,7 +198,6 @@ function main() {
       const L = m.layers[key]
       if (L.bytes !== null) console.log('  载荷指纹 · ' + L.rel.padEnd(14) + ' sha256 ' + L.sha256 + '  mtime ' + L.mtime)
     }
-    // 两把尺子并排打：上面三条是自设上限，下面两条才是宿主真的会动手的那条线。
     console.log('')
     console.log('  自设上限      16.00 / 40.00 / 56.00 KiB —— 本仓库自己定的，宿主不认识')
     console.log('  生效上限      ' + kib(m.host.limit) + ' —— 出处：' + m.host.source.how)

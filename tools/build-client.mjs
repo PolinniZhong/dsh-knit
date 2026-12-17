@@ -1,18 +1,3 @@
-#!/usr/bin/env node
-/**
- * Knit · 客户端拼接构建（**无 bundler**）。
- *
- * DSH 的 `DshClientManifest` 只有一个 `client` 入口，`__ModuleLoader__.load` 只注册
- * 一个 factory —— 所以浏览器里仍然是**单文件**。这里只做一件事：把
- * `tools/client-src/*.js` 按文件名顺序拼成 `src/client/client.js`（它们共享同一个
- * 工厂作用域，拼接后语义不变）。
- *
- * 跑法：
- *   node tools/build-client.mjs           写生成文件
- *   node tools/build-client.mjs --check   只校验是否同步（CI / 提交前）
- *
- * ⚠️ 不要直接改 `src/client/client.js`：它是生成物。改 `tools/client-src/` 后重新 build。
- */
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'

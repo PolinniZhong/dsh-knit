@@ -25,7 +25,6 @@ import assert from 'node:assert/strict'
 
 import { DEEP_CASES, runDeepEval, formatDeepEval, LEGACY_HAYSTACK_CHARS } from './eval/deep.mjs'
 
-/** 行号 → 该行之前的字符数（用来证明目标确实在旧窗口之外）。 */
 function offsetOfLine(content, line) {
   return content.split('\n').slice(0, line - 1).join('\n').length
 }
@@ -42,7 +41,6 @@ test('deep-eval 夹具自检：标了 deep 的用例，目标行确实在旧窗�
         `${c.id} 的第 ${line} 行只落在第 ${offset} 字 —— 没推到 ${LEGACY_HAYSTACK_CHARS} 字之后，用例是假的`)
     }
   }
-  // 控制组必须**不是**深度用例：它证明指标不是「一律 0」
   const control = DEEP_CASES.filter((c) => !c.deep)
   assert.equal(control.length, 1, '恰好一条控制组（目标在文件名里）')
 })
@@ -59,14 +57,12 @@ test('deep-eval：四个指标（§23）—— DeepHitRate / PassageHit@1 / Pass
   assert.equal(metrics.LongDocNoiseRate, 0,
     '长归档文（什么都提一句）不得进 Primary / Supporting')
 
-  // 逐用例的硬要求：命中的文件必须真的带回 `matches`，且行区间覆盖目标行
   for (const c of cases) {
     assert.ok(c.rank >= 1, `${c.id} 必须出现在结果里`)
     assert.notEqual(c.matchRanges.length, 0, `${c.id} 必须带回命中片段`)
     assert.equal(c.noisy.supporting, false, `${c.id}：归档文不得进 Supporting`)
     assert.equal(c.noisy.primary, false, `${c.id}：归档文不得进 Primary`)
   }
-  // 旧的 v0.19 语料与基线没被这次评测牵动（§22）——这里只记录，不改它
   assert.ok(formatDeepEval({ metrics, cases }).includes('DeepHitRate=1'))
 })
 
@@ -76,7 +72,6 @@ test('deep-eval：指标里不许出现任何 AI 分数 / 置信度（§23 / §2
   for (const banned of ['contextScore', 'confidence', 'aiScore', 'relevanceScore']) {
     assert.ok(!keys.includes(banned), `不许新增 ${banned}`)
   }
-  // 四个名字就是全部（多一个都要先过需求 §23 这一关）
   assert.deepEqual(Object.keys(metrics).sort(),
     ['DeepHitRate', 'LegacyDeepHitRate', 'LongDocNoiseRate', 'PassageHit@1', 'PassageRecall'].sort())
 })

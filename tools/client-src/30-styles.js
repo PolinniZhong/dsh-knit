@@ -1,4 +1,3 @@
-    /* ── 样式：跟随 DSH 主题令牌，深浅色自适应 ───────────────── */
     const STYLE_ID = 'dsh-knit-style'
     const CSS = `
 .knit-root{
@@ -523,7 +522,7 @@ button.knit-why:hover,button.knit-why:focus-visible{color:var(--dsw-alias-label-
    曾经在这里写死 6px 宽 ＋ rgba(255,255,255,.14) 的滑块 —— 白色 14% 在白底上完全隐形，
    用户的原话是「没有一个右侧的滑动条」。删掉即继承主题默认（l1），与侧栏列表一致。
    ⚠️ CSS 注释里不要出现反引号：这段是模板字符串，反引号会把它提前截断。 */
-.knit-list{flex:1 1 auto;min-height:0;overflow-y:auto;padding:8px;display:flex;flex-direction:column;gap:6px;outline:none}
+.knit-list{flex:1 1 auto;min-height:0;overflow-y:auto;scrollbar-gutter:stable;padding:8px;display:flex;flex-direction:column;gap:6px;outline:none}
 /* 文档列表**没有网格**：永远一个文档一行（2026-09-29 用户拍板，第四版也是最后一版）。
    ⚠️ 这里曾经有 「.knit-multicol.cols-2」 那一档（JS 按可用宽度算列数、再加类），
    连同 「docLayoutFor」 / 「DOC_TRACK_PX」 / 「DOC_SUMMARY_MIN_PX」 / 「.no-sum」 一起删了 ——
@@ -667,8 +666,7 @@ button.knit-why:hover,button.knit-why:focus-visible{color:var(--dsw-alias-label-
   color:var(--dsw-alias-label-primary-inverted);
   background:var(--dsw-alias-brand-primary-new-colorprimary-new-color)}
 .knit-shot:hover .knit-shot-hint{opacity:1}
-/* v0.25 媒体档「双击全屏」：整窗遮罩 + 毛玻璃。层级在悬停浮窗（60）与菜单之上。
-   左侧留 96px 给缩略图带（它绝对定位在遮罩里）；图片按 contain 铺满剩下的区域。 */
+/* v0.25 媒体档「双击全屏」：整窗遮罩 + 毛玻璃；左侧留 96px 给缩略图带。 */
 .knit-lightbox{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:stretch;justify-content:center;
   padding:32px 32px 32px 96px;outline:none;cursor:zoom-out;overflow:hidden;box-sizing:border-box;
   /* ⚠️ 遮罩的 α 是**人眼定的**（与 box-shadow 同一性质，推不出来）；两套值**必须不同**，
@@ -687,13 +685,17 @@ body[data-ds-dark-theme] .knit-lightbox{--knit-scrim:rgba(18,18,20,.72)}
 .knit-lightbox-img{max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain;border-radius:10px;cursor:default;
   box-shadow:0 24px 64px rgba(0,0,0,.36);background:var(--dsw-alias-bg-base,#fff)}
 /* v0.28：查看器右键菜单（保存到本地）。浮在遮罩之上，坐标用 clientX/Y。 */
-.knit-lightbox-menu{position:fixed;z-index:2147483001;min-width:150px;padding:4px;border-radius:10px;
+/* 通用浮层菜单：查看器右键与媒体卡片右键共用（portal 到 body，坐标是 clientX/Y）。 */
+/* 菜单层必须**高于**查看器遮罩（2147483000）：两者同为 fixed 兄弟节点时，
+   只靠 portal 挂载先后次序分胜负 —— 次序一变，菜单就落到毛玻璃遮罩后面点不到。 */
+.knit-menu-layer{position:fixed;inset:0;z-index:2147483002}
+.knit-lightbox-menu,.knit-card-menu{position:fixed;z-index:2147483001;min-width:150px;padding:4px;border-radius:10px;
   background:var(--dsw-alias-bg-base,#fff);border:.5px solid var(--dsw-alias-border-l3,transparent);
   box-shadow:0 10px 28px rgba(0,0,0,.22);cursor:default}
-.knit-lightbox-menu-item{display:block;width:100%;padding:7px 10px;border:0;border-radius:6px;
+.knit-lightbox-menu-item,.knit-card-menu .knit-menu-item{display:block;width:100%;padding:7px 10px;border:0;border-radius:6px;
   background:transparent;color:var(--dsw-alias-label-primary,#0f1115);font-family:inherit;font-size:12px;
   line-height:1.4;text-align:left;cursor:pointer}
-.knit-lightbox-menu-item:hover{background:var(--knit-hover-bg,var(--dsw-alias-interactive-bg-hover))}
+.knit-lightbox-menu-item:hover,.knit-card-menu .knit-menu-item:hover{background:var(--knit-hover-bg,var(--dsw-alias-interactive-bg-hover))}
 /* v0.28：整屏的上一张 / 下一张。滚轮翻页已删除（一次滑动会连翻好几张），
    改成**显式点按**。左列缩略图带占 96px，所以 prev 让到它右边。 */
 .knit-lightbox-nav{position:absolute;top:50%;transform:translateY(-50%);z-index:2;
@@ -703,6 +705,12 @@ body[data-ds-dark-theme] .knit-lightbox{--knit-scrim:rgba(18,18,20,.72)}
 .knit-lightbox-nav:hover{opacity:1;background:var(--knit-active-bg,var(--dsw-alias-interactive-bg-active))}
 .knit-lightbox-nav.prev{left:104px}
 .knit-lightbox-nav.next{right:22px}
+/* 查看器是全屏 portal 层，面板里的 .knit-notice 压在遮罩后面看不见 ——
+   所以在遮罩之内再放一条自己的提示（复制成功 / 失败都要看得见）。 */
+.knit-lightbox-notice{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);z-index:3;
+  max-width:70%;padding:6px 12px;border-radius:8px;pointer-events:none;font-size:12px;line-height:1.4;
+  color:var(--dsw-alias-label-primary,#0f1115);background:var(--dsw-alias-bg-base,#fff);
+  box-shadow:0 6px 18px rgba(0,0,0,.18)}
 .knit-lightbox-tools{position:absolute;top:18px;right:62px;z-index:2;display:flex;align-items:center;gap:6px}
 .knit-lightbox-close{position:absolute;top:18px;right:18px;z-index:2;width:34px;height:34px;padding:0;
   display:flex;align-items:center;justify-content:center;border:0;border-radius:10px;
@@ -1145,7 +1153,3 @@ video.knit-preview-media{width:100%;background:#000}
 `
 
 
-    /**
-     * 把样式表插进文档一次。
-     * @returns {void}
-     */

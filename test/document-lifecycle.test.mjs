@@ -1,16 +1,3 @@
-/**
- * Knit v0.17 · Document Lifecycle —— **单元层**
- *
- * 这一层只测三件事，全部是纯逻辑，不碰文件系统（版本标记用 `stat` 注入）：
- *
- *   1. 四态生命周期：`unread` / `read` / `updated_after_read` / `reread_after_update`
- *   2. 两个派生投影：最近读取（按事件 `seq` 认）与包外明细（当前层口径）
- *   3. 冻结与幂等：历史归因不漂移、`stats` 键集不变、同一事件重复派发不重复计数、
- *      拿不到版本标记就**不做变化判断**
- *
- * ⚠️ 规格里最要紧的一条纪律：`mtimeMs` 是**版本标记**，不是内容证明。它没变时不许说
- * 「内容没变」，拿不到时更不许猜（宁可少说，也不乱说）。
- */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -22,7 +9,6 @@ import { publicUsage } from '../src/host/index.js'
 
 const ROOT = '/w'
 
-/** 造一份 Context Pack（只给测试要用的字段）。 */
 function pack(options = {}) {
   const rows = (list) => (list || []).map((rel) => ({ rel }))
   return {
@@ -36,13 +22,6 @@ function pack(options = {}) {
   }
 }
 
-/**
- * 一次成功的读 = `tool/call` + `tool/result` 两件事（与宿主事件流同形）。
- * 归因认的是**结果**那件事的 seq，所以 `readAt('a.md', 10)` 记下来的是 seq 11。
- * @param {string} rel - 路径
- * @param {number} seq - `tool/call` 的 seq
- * @returns {object[]} 两件事
- */
 function readAt(rel, seq) {
   const callId = `c${seq}`
   return [
@@ -61,14 +40,12 @@ function readAt(rel, seq) {
   ]
 }
 
-/** 一次**失败**的读（`isError: true`）—— 不算读过，也不许影响已有生命周期。 */
 function failedRead(rel, seq) {
   const events = readAt(rel, seq)
   events[1].data.message.isError = true
   return events
 }
 
-/** 一次搜索类调用（`grep` / `glob` / `bash`）—— 命中不算读过。 */
 function searchCall(name, seq) {
   const callId = `x${seq}`
   return [
@@ -93,23 +70,12 @@ function searchCall(name, seq) {
   ]
 }
 
-/** 一个开着账的会话。 */
 function audited(id) {
   const store = createStore()
   activateAudit(store, id)
   return store
 }
 
-/**
- * 一次成功读 + 注入「读那一刻」观察到的版本标记。
- * @param {object} store - store
- * @param {string} id - 会话 id
- * @param {string} rel - 路径
- * @param {number} seq - `tool/call` 的 seq
- * @param {number} mtimeMs - 这次读观察到的版本标记
- * @param {{statCalls: number}} [counter] - 可选：统计取样次数
- * @returns {object} `ingestEvents()` 的结果
- */
 function readWith(store, id, rel, seq, mtimeMs, counter) {
   return ingestEvents(store, id, readAt(rel, seq), {
     root: ROOT,
@@ -123,7 +89,6 @@ function readWith(store, id, rel, seq, mtimeMs, counter) {
 const stateOf = (store, id) => store.sessions.get(id)
 const statusOf = (usage, rel) => (usage.lifecycle[rel] || {}).status
 
-/* ── 1. 四态 ─────────────────────────────────────────────────── */
 
 test('未读：Context 里有它、但一次成功读都没有 → lifecycle 里根本不出现这篇', () => {
   const store = audited('s1')
@@ -165,7 +130,6 @@ test('修改后已重新读取：变化之后又成功读了一次 → reread_af
   const store = audited('s1')
   noteSnapshot(store, 's1', pack({ primary: ['a.md'] }), { seq: 1, at: 1 })
   readWith(store, 's1', 'a.md', 10, 1000)
-  // 当前标记已经是 2000（所以第一次读之后状态是 updated_after_read），这次读观察到 2000
   assert.equal(statusOf(usageFor(store, 's1', { mtimes: { 'a.md': 2000 } }), 'a.md'), 'updated_after_read')
   readWith(store, 's1', 'a.md', 20, 2000)
 
@@ -200,7 +164,6 @@ test('同一版本重复读：count +1，不会变成「修改后已重新读取
   assert.equal(usage.lifecycle['a.md'].rereadAfterChange, false)
 })
 
-/* ── 2. 哪些不算读 ───────────────────────────────────────────── */
 
 test('失败的读不记账，也不影响已有的 lifecycle', () => {
   const store = audited('s1')
@@ -229,7 +192,6 @@ test('grep / glob / bash 都不算读', () => {
   assert.equal(usage.stats.reads, 0)
 })
 
-/* ── 3. 最近读取 ─────────────────────────────────────────────── */
 
 test('最近读取：按事件 seq 认最近一次，墙钟只用来显示相对时间', () => {
   const store = audited('s1')
@@ -261,7 +223,6 @@ test('最近读取照实返回包外文档（inside: false），不做任何解�
   assert.equal(usage.recentRead.tier, null)
 })
 
-/* ── 4. Context Gap（当前层）─────────────────────────────────── */
 
 test('包外明细：当前包外、且真实成功读取过的文档，按首次读顺序排列', () => {
   const store = audited('s1')
@@ -282,10 +243,8 @@ test('包外明细：当前包外、且真实成功读取过的文档，按首�
 
 test('两个「包外」口径必须都留着：历史层不漂移，当前层随包变', () => {
   const store = audited('s1')
-  // Epoch 1：a.md 在包里，读它 —— 这一读**发生在包内**
   noteSnapshot(store, 's1', pack({ primary: ['a.md'], supporting: ['b.md'] }), { seq: 10, at: 1000 })
   readWith(store, 's1', 'a.md', 20, 1000)
-  // Epoch 2：换任务，a.md 掉出当前包
   noteSnapshot(store, 's1', pack({ topic: 'other', primary: ['c.md'] }), { seq: 40, at: 2000 })
 
   const usage = usageFor(store, 's1', { mtimes: { 'a.md': 1000 } })
@@ -302,7 +261,6 @@ test('两个「包外」口径必须都留着：历史层不漂移，当前层�
   assert.deepEqual(usage.outsideDocs.map((item) => item.rel), ['a.md'], 'v0.17 口径：当前包外、被读过')
 })
 
-/* ── 5. 最近一次 Delta ───────────────────────────────────────── */
 
 test('最近一次 Delta 只取最后一条，且与 delta 同引用（不新建 Delta Store）', () => {
   const store = audited('s1')
@@ -331,7 +289,6 @@ test('没有交过第二份包时 latestDelta 是 null（不编造变化）', ()
   assert.equal(usage.latestDelta, null)
 })
 
-/* ── 6. 幂等、冻结与确定性 ───────────────────────────────────── */
 
 test('同一事件重复派发：count 只 +1，版本标记也只取一次样', () => {
   const store = audited('s1')
@@ -358,7 +315,6 @@ test('不传 mtimes 时永远不出现 updated_after_read（拿不到证据就�
   assert.equal(statusOf(usage, 'a.md'), 'read')
   assert.equal(usage.lifecycle['a.md'].changedAfterLastRead, false)
   assert.ok(!JSON.stringify(usage.lifecycle).includes('updated_after_read'))
-  // 什么都不传时四个新投影都老实退化
   const empty = usageFrom(stateOf(store, 's1'))
   assert.deepEqual(empty.outsideDocs, [])
   assert.equal(empty.latestDelta, null)
@@ -374,7 +330,6 @@ test('stats 键集冻结（v0.16 的 15 个，一个不多一个不少）', () =
     'firstReadRel', 'firstReadTier', 'outside', 'outsideReads', 'primaryFollowThrough',
     'primaryRel', 'reEntries', 'reads', 'supportingCoverage',
   ])
-  // 四个新投影在**顶层**，不许混进 stats
   assert.deepEqual(
     Object.keys(usage).filter((key) => ['lifecycle', 'recentRead', 'outsideDocs', 'latestDelta'].includes(key)).sort(),
     ['latestDelta', 'lifecycle', 'outsideDocs', 'recentRead'],
@@ -392,7 +347,6 @@ test('确定性：同样的输入喂两个 store，逐字段 deepEqual', () => {
   assert.deepEqual(build(), build())
 })
 
-/* ── 7. 兜底与线路裁剪 ───────────────────────────────────────── */
 
 test('畸形输入不抛：lifecycleOf / latestReadOf / outsideDocsOf 的兜底', () => {
   assert.equal(lifecycleOf(null).status, 'unread')
@@ -432,24 +386,14 @@ test('publicUsage：lifecycle 按 rels 裁剪、outsideDocs 按 limit 截断，�
   assert.equal(publicUsage(null), null)
 })
 
-/* ── 8. 回填（v0.17 修订，用户拍板）────────────────────────────────
- *
- * 真实用法是**读完才想起来看面板**。闸门只在 `usage=1` 那一刻才开，所以开闸时
- * 要把会话已有的事件补一次（宿主的 `backfillFeedback`）。这一节钉住三件事：
- * 补记的读**按我们已知最早的那份包**归因（不许说成包外）、只影响第一份快照、
- * 以及「没回填的会话行为一字不变」。
- */
 
 test('回填：补记的读归到「我们已知最早的那份包」，不是包外', () => {
   const store = audited('s1')
-  // ① 开闸那一 tick：宿主先标记「这份状态的历史是补记的」
   assert.equal(isBackfilled(store, 's1'), false)
   assert.equal(markBackfilled(store, 's1'), true)
   assert.equal(isBackfilled(store, 's1'), true)
-  // ② 顺序关键：**先记下手上这份包**（此刻还没有任何事件，所以 seq 钉在会话开头）
   noteSnapshot(store, 's1', pack({ primary: ['a.md'] }), { at: 5000 })
   assert.equal(stateOf(store, 's1').snapshots[0].seq, -1, '第一份快照必须在会话开头')
-  // ③ 再把闸门开之前真实发生过的读补进来（面板打开前用户就已经读过了）
   ingestEvents(store, 's1', readAt('a.md', 10), { root: ROOT, stat: () => 1000 })
 
   const usage = usageFor(store, 's1', { mtimes: { 'a.md': 1000 } })
@@ -472,8 +416,6 @@ test('没有回填的会话照旧：第一份包之前的读算包外（v0.16 �
   assert.equal(usage.stats.reads, 1, '读照样记下来')
   assert.equal(usage.stats.outside, 1, '只是口径不同：没有它当时在包里的证据')
   assert.equal(usage.stats.firstReadTier, 'outside', '没有回填就没有可归的包，宁可说包外')
-  // 「包外明细」看的是**当前**这份包：a.md 现在就在主要层里，所以它不是缺口。
-  // 两个「包外」口径拆开正是 v0.16 的设计（历史层不漂移 / 当前层随包变）。
   assert.deepEqual(usage.outsideDocs, [], '历史归因是包外，但当前包里有它 ⇒ 不算缺口')
 })
 
@@ -502,7 +444,6 @@ test('回填与订阅幂等：同一个事件先被回填、再从订阅派发�
   ingestEvents(store, 's3', events, { root: ROOT, stat: () => 1000 })   // 回填
   markBackfilled(store, 's3')
   noteSnapshot(store, 's3', pack({ primary: ['a.md'] }), { at: 1 })
-  // 宿主之后照常按条派发同一个事件（顺序与真机一致：先 call 后 result）
   for (const event of events) {
     ingestEvents(store, 's3', [event], { root: ROOT, stat: () => 1000 })
   }

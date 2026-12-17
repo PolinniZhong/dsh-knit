@@ -31,15 +31,7 @@ import {
 } from '../src/host/context.js'
 import { buildLinkGraph, extractRefs, createIndex, resolveRef } from '../src/host/links.js'
 
-/* ── 一次装配：与宿主里 `scan → rankByRelevance → buildLinkGraph → buildContext`
-      完全同序，只是把 I/O 换成了语料 ───────────────────────── */
 
-/**
- * 跑一条用例，返回 `{pack, ranked, order}`。
- * @param {object} testCase - 用例
- * @param {object} graph - 引用图
- * @returns {{pack: object, ranked: object[], order: string[]}} 结果
- */
 function assemble(testCase, graph) {
   const keywords = extractKeywords(testCase.messages, 30)
   const ranked = rankByRelevance(CORPUS, keywords, NOW)
@@ -52,20 +44,14 @@ function assemble(testCase, graph) {
   return { pack, ranked: ranked.docs, order: ranked.docs.map((d) => d.rel) }
 }
 
-/** 图只建一次（它与用例无关）。 */
 const GRAPH = await buildFixtureGraph(buildLinkGraph)
 
-/** 每条用例的装配结果，只算一次。 */
 const RESULTS = new Map(CASES.map((testCase) => [testCase.name, assemble(testCase, GRAPH)]))
 
-/** 取某一层的 rel 数组。 */
 const rels = (items) => items.map((item) => item.rel)
 
-/* ── 0 · 语料自检：引用关系必须真的被解析出来 ─────────── */
 
 test('语料自检: 引用图从原文里解析出了预期的边', () => {
-  // 这条先跑是有原因的：如果 `text` 里那些路径没被解析成边，
-  // 「引用关系能不能把邻居带进 Supporting」这件事就根本没被测到 —— 后面全绿也是假的。
   const out = (rel) => [...(GRAPH.out.get(rel) || new Set())].sort()
   assert.deepEqual(out('README.md'), [
     'docs/api-contract.md',
@@ -87,7 +73,6 @@ test('语料自检: extractRefs 不把外链与 wikilink 当工作区引用', ()
   assert.equal(resolveRef('https://example.com/a.md', index, 'README.md'), null)
 })
 
-/* ── 1–4 · 用例：Primary / Supporting / Related 的集合关系 ─ */
 
 for (const testCase of CASES) {
   test(`context-eval: ${testCase.name}`, () => {
@@ -96,12 +81,9 @@ for (const testCase of CASES) {
     const supporting = rels(pack.supporting)
     const related = rels(pack.related)
 
-    // 1 · Primary 命中
     for (const want of testCase.expectPrimary || []) {
       assert.ok(primary.includes(want), `Primary 缺少 ${want}；实际 Primary = ${JSON.stringify(primary)}`)
     }
-    // 1b · 「这一对里有一个就行」—— 用于记录**已知无法判定**的并列（见 fixture 的说明）。
-    // 它不是放宽标准：如果 Primary 为空、或者冒出第三篇，照样红。
     if (testCase.expectPrimaryOneOf) {
       assert.equal(primary.length, 1, `Primary 应恰好一篇；实际 = ${JSON.stringify(primary)}`)
       assert.ok(
@@ -109,22 +91,18 @@ for (const testCase of CASES) {
         `Primary 落在意料之外：${primary[0]}；可接受的是 ${JSON.stringify(testCase.expectPrimaryOneOf)}`,
       )
     }
-    // 2 · Supporting 出现
     for (const want of testCase.expectSupporting || []) {
       assert.ok(
         supporting.includes(want),
         `Supporting 缺少 ${want}；实际 Supporting = ${JSON.stringify(supporting)}`,
       )
     }
-    // 3 · Related 出现
     for (const want of testCase.expectRelated || []) {
       assert.ok(related.includes(want), `Related 缺少 ${want}；实际 Related = ${JSON.stringify(related)}`)
     }
-    // 4 · 污染源不许抢占 Primary（README / CHANGELOG / 长归档）
     for (const bad of testCase.notPrimary || []) {
       assert.ok(!primary.includes(bad), `${bad} 不该出现在 Primary；实际 = ${JSON.stringify(primary)}`)
     }
-    // 5 · 三层不许互相重复，也不许出现语料外的路径
     const known = new Set(CORPUS.map((doc) => doc.rel))
     const union = new Set([...primary, ...supporting, ...related])
     assert.equal(
@@ -135,11 +113,8 @@ for (const testCase of CASES) {
   })
 }
 
-/* ── 5 · 零命中不许混进「先看」那两层 ──────────────────── */
 
 test('context-eval: Primary 与 Supporting 里不许出现零命中的文档', () => {
-  // 这是「不是换个名字」的第一条硬证据：能进 Primary / Supporting 的
-  // 必须真的命中了话题，**或者**与 Primary 有引用关系（那时理由会是 linkTarget/linkSource）。
   for (const testCase of CASES) {
     const { pack } = RESULTS.get(testCase.name)
     for (const item of [...pack.primary, ...pack.supporting]) {
@@ -154,9 +129,6 @@ test('context-eval: Primary 与 Supporting 里不许出现零命中的文档', (
 })
 
 test('context-eval: 「什么话题都提一句」的归档长文永远进不了前两层', () => {
-  // §十七 案例 3 的加强版：每个话题词各提一句的长文，对任何任务都没有增量信息。
-  // 它既不许进 Primary，也不许进 Supporting —— 实测里它一度出现在**每一条**任务里。
-  // 分层里挡住它的那条规则是 `isDocHit`（「这一篇是把它讲得最多的那一篇」）。
   for (const testCase of CASES) {
     const { pack } = RESULTS.get(testCase.name)
     const inTop = rels(pack.primary).includes('docs/long-archive.md')
@@ -166,8 +138,6 @@ test('context-eval: 「什么话题都提一句」的归档长文永远进不了
 })
 
 test('context-eval: 没有引用的零命中文档永远进不了前两层', () => {
-  // 前两层收录零命中条目的**唯一**理由就是引用关系。没有任何引用的零命中条目
-  // 只能进 Related —— 否则「先看这几篇」就掺进了纯背景。
   for (const testCase of CASES) {
     const { pack } = RESULTS.get(testCase.name)
     for (const item of [...pack.primary, ...pack.supporting]) {
@@ -179,13 +149,6 @@ test('context-eval: 没有引用的零命中文档永远进不了前两层', () 
 })
 
 test('context-eval: Related 里的每一条也都有可核验的理由（不许「工作区里还有这一篇」凑数）', () => {
-  // ⚠️ 这条守卫是 2026-09-29 加的，它锁的是一个**真被改掉的缺陷**：
-  // 旧实现 Related 遍历 `[...hit, ...noHit]` —— 一个话题词都没命中、又没有任何引用关系的文档
-  // 也会被填进 Related，理由码落到兜底的 `related`，客户端把它译成「与当前工作区相关」。
-  // 那正是需求 §九 明令禁止的「可能对你有帮助」（无法验证的推断），
-  // 也违反 PRD §5 对 Related 的定义（「与当前任务**有关**」）。
-  // ⇒ 现在：Related 的每一条**要么真的命中了话题词，要么与 Primary 有引用关系**，二者必居其一。
-  // 两条都不满足就**不出场** —— Related 为空是合法结论（见任务 10）。
   for (const testCase of CASES) {
     const { pack } = RESULTS.get(testCase.name)
     for (const item of pack.related) {
@@ -205,8 +168,6 @@ test('context-eval: Related 里的每一条也都有可核验的理由（不许�
 
 
 test('context-eval: README 与 CHANGELOG 永远进不了 Primary', () => {
-  // 高频词污染的直接防线。它们在**检索**里已经排得不错（IDF 压住了），
-  // 但仍然不许霸占 Primary —— 否则「按对话构建上下文」就退化成「列项目门口那几篇」。
   for (const testCase of CASES) {
     const { pack } = RESULTS.get(testCase.name)
     for (const noisy of ['README.md', 'CHANGELOG.md']) {
@@ -219,8 +180,6 @@ test('context-eval: README 与 CHANGELOG 永远进不了 Primary', () => {
 })
 
 test('context-eval: 进 Primary 的每一条都有「落脚点」（标题或摘要命中）', () => {
-  // 「落脚点」是 Primary 的硬条件，这条把它钉死：Primary 里的条目的理由码
-  // 必须是标题/摘要类，不能是 bodyMatch / linkTarget。
   const groundedCodes = new Set(['direct', 'titleMatch', 'summaryMatch'])
   for (const testCase of CASES) {
     const { pack } = RESULTS.get(testCase.name)
@@ -234,8 +193,6 @@ test('context-eval: 进 Primary 的每一条都有「落脚点」（标题或摘
 })
 
 test('context-eval: 靠引用关系进前两层的条目，理由必须是 link 而不是假装命中', () => {
-  // 任务 3 / 10 / 11 都出现了「零命中、但与主要上下文有引用关系」的条目。
-  // 它们的理由必须是 linkTarget / linkSource，而且**不许**带命中词 —— 不许编造。
   const seen = []
   for (const testCase of CASES) {
     const { pack } = RESULTS.get(testCase.name)
@@ -261,12 +218,8 @@ test('context-eval: 靠引用关系进前两层的条目，理由必须是 link 
   )
 })
 
-/* ── 6 · 真的不是「top-N 换名字」──────────────────────── */
 
 test('context-eval: 不是 top-N 换名字 —— 层内条目来自名次表的不同位置', () => {
-  // 「换个名字」的意思是：Primary = top-3 改名、Supporting = top 4-8 改名、Related = 其余。
-  // 那样的话 Supporting 里每一项的名次都必然紧跟在 Primary 之后。
-  // 实测不是：支持材料会从名次表很后面被带上来（引用关系 / 代码角色）。
   let demonstrated = 0
   const detail = []
   for (const testCase of CASES) {
@@ -287,7 +240,6 @@ test('context-eval: 不是 top-N 换名字 —— 层内条目来自名次表的
       promoted,
     })
   }
-  // 只要有一条用例出现了「跨过 Primary 之后的相邻名次被提上来」，分层就不是重新贴标签
   assert.ok(
     demonstrated > 0,
     `没有任何一条用例出现「来自名次表更后面」的支撑条目 —— 那它可能只是 top-N 改名。明细：\n`
@@ -296,7 +248,6 @@ test('context-eval: 不是 top-N 换名字 —— 层内条目来自名次表的
 })
 
 test('context-eval: 至少两个用例的三层不是同一个顺序（重排确实发生了）', () => {
-  // 若某一层恒等于名次表的某个连续切段，「重排」就没发生。
   let regrouped = 0
   for (const testCase of CASES) {
     const { pack, order } = RESULTS.get(testCase.name)
@@ -307,7 +258,6 @@ test('context-eval: 至少两个用例的三层不是同一个顺序（重排确
   assert.ok(regrouped >= 2, `只有 ${regrouped} 条用例的顺序与名次表不同 —— 重排幅度太小`)
 })
 
-/* ── 7 · 确定性 ─────────────────────────────────────── */
 
 test('context-eval: 相同输入产出完全相同的顺序（跑两遍逐字比对）', () => {
   const fresh = CASES.map((testCase) => assemble(testCase, GRAPH).pack)
@@ -320,8 +270,6 @@ test('context-eval: 相同输入产出完全相同的顺序（跑两遍逐字比
 })
 
 test('context-eval: 打乱语料输入顺序，分层结果不变', () => {
-  // `collectDocs` 是按 mtime 倒序给出的，同一份语料换个扫描顺序不该换序。
-  // 这条钉的是 `rankByRelevance` 里那个 `__index` 兜底键。
   const shuffled = [...CORPUS].reverse()
   const keywords = extractKeywords(CASES[0].messages, 30)
   const a = rankByRelevance(CORPUS, keywords, NOW)
@@ -332,7 +280,6 @@ test('context-eval: 打乱语料输入顺序，分层结果不变', () => {
   assert.deepEqual(rels(packA.supporting), rels(packB.supporting))
 })
 
-/* ── 8 · 结构与纪律 ─────────────────────────────────── */
 
 test('context-eval: Context Pack 不出分数、不出正文、不出绝对路径', () => {
   const { pack } = RESULTS.get(CASES[0].name)
@@ -344,8 +291,6 @@ test('context-eval: Context Pack 不出分数、不出正文、不出绝对路�
   assert.ok(!serialized.includes('"text"'), '不该带原文')
   for (const item of [...pack.primary, ...pack.supporting, ...pack.related]) {
     assert.ok(!item.rel.startsWith('/'), `rel 必须是相对路径：${item.rel}`)
-    // v0.21：`provenance` 是来源三值，`relations` 只在真有关系时出现（这里的关系表是空的，
-    // 所以两个可选键都不该出现）；`provenance` 说的是「怎么进来的」，不是分数。
     assert.deepEqual(
       Object.keys(item).sort(),
       ['kind', 'mtimeMs', 'provenance', 'reason', 'rel', 'source', 'summary', 'title'],
@@ -373,11 +318,9 @@ test('context-eval: 每条都能说出为什么在这里（理由码在封闭集
 
 test('context-eval: 不给 task 时为空串，给了就是**原样引用**（不做任务理解）', async () => {
   const { buildContext } = await import('../src/host/context.js')
-  // 评测用例不喂 task ⇒ 空串。它**不是**「Knit 猜出来的任务」。
   for (const testCase of CASES) {
     assert.equal(RESULTS.get(testCase.name).pack.task, '', '不许编一个无法验证的「任务」')
   }
-  // 喂了就逐字带出 —— 折叠或改写都算推断，推断在这个模块里是禁止的。
   const cited = '把 Primary 的落脚点规则讲清楚'
   assert.equal(buildContext({ ranked: [], task: cited }).task, cited)
 })
@@ -389,7 +332,6 @@ test('context-eval: 上限是硬约束（Primary ≤ 1，Supporting ≤ 3，Rela
     assert.ok(pack.supporting.length <= 3, `Supporting 超上限：${pack.supporting.length}`)
     assert.ok(pack.related.length <= 5, `Related 超上限：${pack.related.length}`)
   }
-  // 上限是与规格的契约（PRD §5），不是随手定的数 —— 改了必须同步改这里和文档。
   assert.equal(MAX_PRIMARY, 1)
   assert.equal(MAX_SUPPORTING, 3)
   assert.equal(MAX_RELATED, 5)
@@ -402,12 +344,10 @@ test('context-eval: 上限是硬约束（Primary ≤ 1，Supporting ≤ 3，Rela
   })
 })
 
-/** 第一条用例的包（给上限测试的 totals 自洽断言用）。 */
 function pack0() {
   return RESULTS.get(CASES[0].name).pack
 }
 
-/* ── 9 · 纯函数边界 ─────────────────────────────────── */
 
 test('buildContext: 没有图时退化成「只看命中」，不抛错', () => {
   const keywords = extractKeywords(CASES[0].messages, 30)
@@ -424,8 +364,6 @@ test('buildContext: 空输入 → 三层全空，totals 全 0', () => {
 })
 
 test('explainContext: 理由判定顺序固定（直接命中优先于引用关系）', () => {
-  // 一篇既命中、又被 Primary 引用的文档，理由必须是 `direct` ——
-  // 「真命中」比「被引用」强，不能因为它是邻居就把理由降级。
   const one = explainContext(
     { rel: 'docs/a.md', matchedTerms: [{ term: 'x', fields: { title: true, summary: false, body: true } }] },
     { linkTarget: true, linkSource: true },
@@ -433,7 +371,6 @@ test('explainContext: 理由判定顺序固定（直接命中优先于引用关�
   assert.equal(one.code, 'titleMatch', '标题命中优先于引用关系')
   assert.equal(one.fields, 2, '标题 + 正文 = 跨 2 个字段')
 
-  // 标题命中 + 命中 ≥2 个话题词 → 升级成 `direct`（「它就是在讲这件事」）
   const two = explainContext({
     rel: 'docs/a.md',
     matchedTerms: [
@@ -443,7 +380,6 @@ test('explainContext: 理由判定顺序固定（直接命中优先于引用关�
   })
   assert.equal(two.code, 'direct')
 
-  // 只命中摘要 → `summaryMatch`；只在正文 → `bodyMatch`（fields = 焦点词正文命中数）
   assert.equal(explainContext({ rel: 'a.md', matchedTerms: [{ term: 'x', fields: { summary: true } }] }).code, 'summaryMatch')
   const body = explainContext({
     rel: 'a.md',
@@ -455,7 +391,6 @@ test('explainContext: 理由判定顺序固定（直接命中优先于引用关�
   assert.equal(body.code, 'bodyMatch')
   assert.equal(body.fields, 2, '两个词在正文里命中 = 2')
 
-  // 零命中 + 引用关系 → link 码；都不是 → related
   assert.equal(explainContext({ rel: 'a.md', matchedTerms: [] }, { linkTarget: true }).code, 'linkTarget')
   assert.equal(explainContext({ rel: 'a.md', matchedTerms: [] }, { linkSource: true }).code, 'linkSource')
   assert.equal(explainContext({ rel: 'a.md', matchedTerms: [] }).code, 'related')
@@ -469,8 +404,6 @@ test('sourceTypeOf: 角色是路径字面规则，不是内容理解', () => {
   assert.equal(sourceTypeOf('docs/sdd-context-assembly.md'), 'design')
   assert.equal(sourceTypeOf('docs/context-assembly.md'), 'impl', '带模块名的说明走 impl')
   assert.equal(sourceTypeOf('CHANGELOG.md'), 'doc')
-  // ⚠️ 踩过的坑：`docs/relevance-algorithm.md` 曾经因为文件名里有 relevance 被判成 impl。
-  // design 规则排在 impl 前面之后仍然正确 —— 它确实不是设计文档，就是 impl。
   assert.equal(sourceTypeOf('docs/relevance-algorithm.md'), 'impl')
 })
 
@@ -497,7 +430,6 @@ test('sourceTypeOf: 角色是路径字面规则，不是内容理解', () => {
  * 所以这里断言的是**精确的集合关系**（= 1 / 分母 > 0），不是百分比门槛。
  */
 test('context-eval: 具名指标 —— Primary@1 / Supporting Recall / Role Precision', (t) => {
-  /* Primary@1 */
   let primaryCases = 0
   let primaryHits = 0
   const primaryMisses = []
@@ -513,7 +445,6 @@ test('context-eval: 具名指标 —— Primary@1 / Supporting Recall / Role Pre
     else primaryMisses.push(`${testCase.name}: 期望 ${JSON.stringify(expected)}，实际 ${JSON.stringify(rels(pack.primary))}`)
   }
 
-  /* Supporting Recall（微平均） */
   let supportingExpected = 0
   let supportingFound = 0
   const supportingMisses = []
@@ -528,7 +459,6 @@ test('context-eval: 具名指标 —— Primary@1 / Supporting Recall / Role Pre
     }
   }
 
-  /* Role Precision */
   let declared = 0
   let correct = 0
   const roleMisses = []
@@ -540,10 +470,6 @@ test('context-eval: 具名指标 —— Primary@1 / Supporting Recall / Role Pre
     const expSupporting = testCase.expectSupporting || []
     const expRelated = testCase.expectRelated || []
     const notPrimary = testCase.notPrimary || []
-    // ⚠️ `expectPrimaryOneOf` 的用例（任务 11）是一条**局限的存档**：那两篇的 BM25 分完全并列
-    // （raw 都是 4、标题里都含「排序」），检索没有任何依据分高下，所以断言的是
-    // 「一对可接受的答案」。⇒ **落选的那一篇允许待在 Supporting**，不算角色错误 ——
-    // 否则这条指标会逼我们去加一层本来不存在的语义判断。
     const oneOfMode = !(testCase.expectPrimary && testCase.expectPrimary.length)
       && (testCase.expectPrimaryOneOf || []).length > 0
     const inExpected = (rel) => expPrimary.includes(rel) || expSupporting.includes(rel) || expRelated.includes(rel)

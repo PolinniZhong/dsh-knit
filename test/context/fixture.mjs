@@ -24,22 +24,10 @@
  * 检索评测集只需要小写 haystack，不带原文 —— 它的被测对象是打分器，不需要引用图。
  */
 
-/** 固定的「现在」，让评测完全确定。 */
 export const NOW = 1_760_000_000_000
 
-/** 所有文档共用同一个 mtime —— 新鲜度因子成为一个公共常数，测的就纯粹是分层。 */
 const SHARED_MTIME = NOW - 60_000
 
-/**
- * 造一条文档记录。
- *
- * haystack 口径严格照抄宿主（`src/host/index.js` 的 `readDoc`）：
- * **整篇正文转小写**（v0.20 起不再截前 2500 字）。
- *
- * @param {string} rel - 工作区相对路径
- * @param {{title: string, summary?: string, body?: string}} doc - 三段文本
- * @returns {object} 文档记录
- */
 function make(rel, { title, summary = '', body = '' }) {
   return {
     rel,
@@ -48,7 +36,6 @@ function make(rel, { title, summary = '', body = '' }) {
     kind: 'md',
     size: body.length,
     mtimeMs: SHARED_MTIME,
-    // 原文首部：引用解析用（`buildLinkGraph` 的 `read`）
     text: body,
     haystack: {
       title: title.toLowerCase(),
@@ -58,16 +45,6 @@ function make(rel, { title, summary = '', body = '' }) {
   }
 }
 
-/**
- * 语料。
- *
- * 刻意保留两条真实污染源：
- *  - `README.md` 满篇项目名 `Knit`（高频词陷阱），而且它是根目录文档、入度最高
- *  - `CHANGELOG.md` 每一条版本都提一遍所有话题词（「什么话题都提一句」的长尾）
- *
- * 它们在**检索**里已经被 BM25 的 IDF 压住了（见 `test/eval/`），
- * 这里要验的是**另一件事**：即使它们排在前面，也不该霸占 Primary。
- */
 export const CORPUS = [
   make('README.md', {
     title: 'Knit',
@@ -209,7 +186,6 @@ Knit 的媒体视图把图片与视频铺成方形缩略图网格。列数由 CS
     `,
   }),
 
-  // 长文档陷阱：很长、把很多话题词各提一次，但哪一件都没讲清楚。
   make('docs/long-archive.md', {
     title: 'Knit 归档长文',
     summary: 'Knit 的历史归档，涵盖许多话题。',
@@ -226,10 +202,6 @@ ${'Knit 归档归档归档归档归档归档归档归档归档。'.repeat(60)}
     `,
   }),
 
-  // ── 下面这批是「工作区里正常会有的其他文档」────────────────────────
-  // 它们的作用不是提供答案，而是让语料**像真的**：真实项目里 20 篇文档中
-  // 只有 1 篇是当前任务的答案，剩下的都是背景。没有它们，「Related 层装不下」
-  // 与「层内排序」这两件事都测不到（语料太小时每条都能进某一层）。
   make('docs/user-guide.md', {
     title: '使用说明',
     summary: '安装、打开面板、切换类型、过滤与预览。',
@@ -352,15 +324,6 @@ ${'Knit 归档归档归档归档归档归档归档归档归档。'.repeat(60)}
   }),
 ]
 
-/**
- * 真实任务型用例。
- *
- * 每个用例声明三层的**期望集合**。断言方式是**包含**（expected ⊆ actual）而不是相等：
- * 多出来的条目不算失败（它可能就是下一条该看的），但**该出现的没出现必须红**。
- *
- * `notPrimary` 专门用来钉死污染源 —— README / CHANGELOG / 长归档
- * 在**检索**里已经排得不错了，但仍不许它们霸占 Primary。
- */
 export const CASES = [
   {
     name: '任务 1：BM25 为什么比关键词计数好',
@@ -370,15 +333,6 @@ export const CASES = [
     ],
     expectPrimary: ['docs/relevance-algorithm.md'],
     expectSupporting: ['docs/eval-benchmark.md'],
-    // ⚠️ 这里曾经写 `['CHANGELOG.md']`（需求 §十七 案例 1 的示意）。
-    // 但实测本语料的 CHANGELOG **一次都没提 BM25 / 关键词计数**（raw=0）——
-    // 它之所以能进 Related，靠的是旧实现里「零命中的都塞进 Related」那条兜底，
-    // 而那条兜底给出的理由是 `related`（客户端译作「与当前工作区相关」），
-    // 恰好是需求 §九 明令禁止的「可能对你有帮助」。
-    // 2026-09-29 把 Related 收紧成「有命中、或与 Primary 有引用关系」之后，
-    // 本用例的 Related 变成真正命中了话题、但没有落脚点的长尾归档。
-    // （真实仓库的 CHANGELOG 里确实写着「排序升级为 BM25」，所以那个示意在真机上照样成立 ——
-    //  只是它成立的理由是「CHANGELOG 提到了这个话题」，而不是「工作区里还有这么一篇」。）
     expectRelated: ['docs/long-archive.md'],
     notPrimary: ['README.md', 'CHANGELOG.md', 'docs/long-archive.md'],
   },
@@ -400,7 +354,6 @@ export const CASES = [
       '直接把完整正文给它不行吗？',
     ],
     expectPrimary: ['docs/tool-contract.md'],
-    // 设计文档由**引用关系**带进辅助上下文，理由必须是 linkTarget（不是假装命中）
     expectSupporting: ['docs/sdd-context-assembly.md'],
     expectRelated: [],
     notPrimary: ['README.md', 'CHANGELOG.md', 'docs/long-archive.md'],
@@ -412,11 +365,7 @@ export const CASES = [
       '目录穿越和绝对路径逃逸都挡住了吗，扩展名白名单呢？',
     ],
     expectPrimary: ['docs/path-safety.md'],
-    // 接口契约由引用关系带进来（「被主要文档引用」）
     expectSupporting: ['docs/api-contract.md'],
-    // 需求 §十七 案例 4 的示意是「Related: API contract」—— 这里 api-contract 走得更前，
-    // 它在 **Supporting**（比 Related 强）。原先 Related 断言的是 README，
-    // 但 README 对本话题 raw=0，属于同一条被删掉的零命中兜底（见任务 1 的注释）。
     expectRelated: ['docs/long-archive.md'],
     notPrimary: ['README.md', 'CHANGELOG.md', 'docs/long-archive.md'],
   },
@@ -428,9 +377,6 @@ export const CASES = [
     ],
     expectPrimary: ['docs/sdd-context-assembly.md'],
     expectSupporting: [],
-    // Related 上限按 PRD §5 收到 5 之后，`notes/scratch.md`（raw=1、名次第 9）落在上限之外 ——
-    // 它在本用例里确实是尾部噪音。改断言这两篇：术语表与 PRD 都是「有关但不该先看」的典型。
-    // scratch.md 的守卫由任务 12 承担（那条它 raw=41 排第 1，但三层都进不去）。
     expectRelated: ['docs/glossary.md', 'docs/PRD-v0.14-context-pack.md'],
     notPrimary: ['README.md', 'CHANGELOG.md', 'docs/long-archive.md'],
   },
@@ -484,13 +430,8 @@ export const CASES = [
       '长文档靠堆词就能排前面，这个问题怎么解决的？',
       '长度归一化具体压的是什么？',
     ],
-    // Primary 上限收到 1（PRD §5「Top 1」）后这里只能断言一篇：问的是**长度归一化**，
-    // 该先看的显然是讲算法的那篇（raw=9，摘要命中），评测基准（raw=7）退到 Supporting。
     expectPrimary: ['docs/relevance-algorithm.md'],
     expectSupporting: ['docs/eval-benchmark.md'],
-    // 原先断言 CHANGELOG —— 它对「长文档 / 长度归一化 / 堆词」这个话题 raw=0，
-    // 靠的是已被删除的零命中兜底（见任务 1 的注释）。收紧之后本用例 Related 为空：
-    // **「这里没有相关背景」是合法结论**，不该用一篇没提过这个话题的文档去补位。
     expectRelated: [],
     notPrimary: ['README.md', 'CHANGELOG.md', 'docs/long-archive.md'],
   },
@@ -500,10 +441,6 @@ export const CASES = [
       '你现在列出来的是按什么排序的？',
       '是不是把工作区里的文档都列全了？',
     ],
-    // ⚠️ **已知不能判**：这两篇的 raw 都是 4，且**标题里都含「排序」**（`排序[TB3]`）。
-    // 「按什么排序」问的语义上更像排序算法那篇，但 BM25 只看得见词 —— 它没有任何
-    // 依据在这一对上分高下。所以这里断言的是**一对可接受的答案**，不是二者之一。
-    // 这条断言就是那条局限的存档：如果哪天它变成唯一解，说明我们偷偷加了语义判断。
     expectPrimaryOneOf: ['docs/relevance-algorithm.md', 'docs/eval-benchmark.md'],
     expectSupporting: [],
     expectRelated: [],
@@ -515,9 +452,6 @@ export const CASES = [
       '把上下文分层的解释文案再读一遍',
       '确认没有出现 AI 判断这种说法',
     ],
-    // ⚠️ 这一条是**分层的价值**最直白的证据：语料里名次最高的是 `notes/scratch.md`
-    // （它就是那句「把上下文分层的解释文案再读一遍」的出处），但它是张便签，
-    // 不是这个任务的答案。装配层不把它当主要上下文 —— 名次第一 ≠ 先看这篇。
     expectPrimary: [],
     expectSupporting: ['docs/sdd-context-assembly.md'],
     expectRelated: ['notes/scratch.md'],
@@ -525,22 +459,10 @@ export const CASES = [
   },
 ]
 
-/**
- * 从语料里造一个引用图 —— **走真实的 `buildLinkGraph`**，不用手写边。
- *
- * 这样测的才是「`links.js` 解析出来的关系真的被装配层用上了」，
- * 而不是「装配层能用上一张我自己造的图」。
- *
- * @param {Function} buildLinkGraph - `links.js` 的实现（注入，理由同其余模块）
- * @param {Array<object>} [corpus] - 语料；默认 `CORPUS`
- * @returns {Promise<object>} 引用图
- */
 export async function buildFixtureGraph(buildLinkGraph, corpus = CORPUS) {
   const byRel = new Map(corpus.map((doc) => [doc.rel, doc]))
   return buildLinkGraph('/knit-context-eval', {
-    // ⚠️ list 给的是**全量**语料（不是切片）—— 与宿主里 `linkGraphFor` 的做法一致。
     list: async () => ({ docs: corpus.map((doc) => ({ rel: doc.rel, title: doc.title })), truncated: false }),
-    // read 用文档记录上现成的原文 —— 与宿主复用 `head` 的做法同源，零额外 I/O。
     read: async (_root, rel) => {
       const entry = byRel.get(rel)
       if (!entry || typeof entry.text !== 'string') return { ok: false }

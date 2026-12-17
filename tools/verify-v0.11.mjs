@@ -1,46 +1,15 @@
-#!/usr/bin/env node
-/**
- * Knit v0.11 ② 的**真机验收**脚本。
- *
- * 背景：② 加了「命中段落」之后，成败**不是**算法问题而是行为问题 ——
- * agent 拿到段落之后**还会不会去 `read` 整篇**。判据写在
- * `01_ Knit PRD/Knit_SDD-v0.11-knit_docs命中段落.md` §六，这个脚本把那段判据自动化。
- *
- * 用法：
- *
- * ```sh
- * node tools/verify-v0.11.mjs              # 自动取当前工作区最近的**主**会话
- * node tools/verify-v0.11.mjs <sessionId>  # 指定会话
- * ```
- *
- * 只读：只解压并分析会话日志，不改任何东西、不发网络请求。
- *
- * ⚠️ 会话日志是**多帧** zstd，Node 的 `zstdDecompressSync` 只解第一帧 ——
- * 所以这里走 `zstd -dc` 命令行（`AGENTS.md` 记过这个坑）。
- */
 import { execFileSync } from 'node:child_process'
 import { readdirSync, statSync, existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-/** 工作区：本文件在 `knit/tools/`，上两级就是项目根。 */
 const WORKSPACE = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
-/** 包根：`knit/` 自己。宿主半边源码在 `knit/src/host/`（**不在** WORKSPACE 下）。 */
 const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
-/** 会话根目录。 */
 const SESSIONS_ROOT = join(homedir(), '.dsh', 'sessions')
 
-/**
- * 找到当前工作区对应的会话目录。
- *
- * **不自己拼转义名**（`/`→`-`、空格→`~0020` 之类的规则不值得复刻，
- * 拼错了会静默找不到）—— 直接在 `~/.dsh/sessions/` 下按工作区末段名匹配。
- *
- * @returns {string|null} 会话目录绝对路径
- */
 function findSessionDir() {
   let entries
   try {
@@ -54,18 +23,9 @@ function findSessionDir() {
     .map((name) => join(SESSIONS_ROOT, name))
     .filter((dir) => statSync(dir).isDirectory())
   if (hit.length === 0) return null
-  // 有多个就取最近改动的那个
   return hit.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0]
 }
 
-/**
- * 列出会话目录里的主会话（子代理的目录名是裸 id，主会话带 `session-` 前缀），
- * 按日志修改时间从新到旧。
- *
- * @param {string} dir - 会话目录
- * @param {boolean} [includeSubagents] - 连子代理会话一起列（显式指定 id 时用）
- * @returns {Array<{id: string, file: string, mtimeMs: number}>} 会话
- */
 function listMainSessions(dir, includeSubagents = false) {
   return readdirSync(dir)
     .filter((name) => includeSubagents || name.startsWith('session-'))
@@ -75,12 +35,6 @@ function listMainSessions(dir, includeSubagents = false) {
     .sort((a, b) => b.mtimeMs - a.mtimeMs)
 }
 
-/**
- * 解压并逐行解析会话日志。
- *
- * @param {string} file - 日志文件
- * @returns {object[]} 事件数组（解析失败的行直接跳过）
- */
 function readEvents(file) {
   const raw = execFileSync('zstd', ['-dc', file], { maxBuffer: 256 * 1024 * 1024 }).toString('utf8')
   const events = []
@@ -89,18 +43,11 @@ function readEvents(file) {
     try {
       events.push(JSON.parse(line))
     } catch {
-      // 半行 / 损坏行跳过，不影响整体分析
     }
   }
   return events
 }
 
-/**
- * 把工具结果事件里的文本抽出来。
- *
- * @param {object} event - `tool/result` 事件
- * @returns {string} 文本
- */
 function resultText(event) {
   const content = (event.data && event.data.message && event.data.message.content) || []
   const out = []
@@ -112,15 +59,6 @@ function resultText(event) {
   return out.join('\n')
 }
 
-/**
- * 列出 `~/.dsh/sessions/` 下所有工作区的会话目录。
- *
- * **为什么要全库搜**：② 必须在一个「文档多、但没有 AGENTS.md 点名」的**别的项目**里验，
- * 而脚本原先只在**自己所在的工作区**里找会话 —— 指定的 id 明明存在却报「找不到」。
- * 这是实测踩出来的 bug（2026-09-19）。
- *
- * @returns {string[]} 会话目录绝对路径
- */
 function allSessionDirs() {
   try {
     return readdirSync(SESSIONS_ROOT)
@@ -131,12 +69,6 @@ function allSessionDirs() {
   }
 }
 
-/**
- * 按 id 全库解析一个会话。
- *
- * @param {string} wanted - 会话 id（带或不带 `session-` 前缀都行）
- * @returns {{session: object, dir: string}|null} 命中的会话与其工作区目录
- */
 function findSessionById(wanted) {
   for (const dir of allSessionDirs()) {
     const hit = listMainSessions(dir, true)
@@ -146,7 +78,6 @@ function findSessionById(wanted) {
   return null
 }
 
-/* ── 主流程 ─────────────────────────────────────────── */
 
 const wanted = process.argv[2]
 
@@ -158,17 +89,6 @@ if (wanted) {
     process.exit(2)
   }
 } else {
-  /**
-   * 不给 id 时的默认选择：**最近的主会话，但优先取「别的项目」里的那个。**
-   *
-   * 两个理由：
-   *   1. ② 的验收**必须**在别的项目里做 —— 本仓库的 `AGENTS.md` 点名了答案，
-   *      在这里问什么都测不到排序工具（见 §6.10）。
-   *   2. 本工作区的「最近会话」很可能就是**你正在跑脚本的这个长会话**
-   *      （实测它已经有 997 次工具调用），拿它判定毫无意义。
-   *
-   * 所以先排除本工作区，实在没有别的才退回本工作区。
-   */
   const ownDir = findSessionDir()
   const all = allSessionDirs()
     .flatMap((dir) => listMainSessions(dir).map((s) => ({ ...s, dir })))
@@ -197,7 +117,6 @@ if (wanted) {
 const picked = found.session
 const events = readEvents(picked.file)
 
-// 按 callId 关联 call ↔ result
 const calls = new Map()
 const order = []
 for (const event of events) {
@@ -213,12 +132,6 @@ for (const event of events) {
 
 const knitCalls = order.map((id) => calls.get(id)).filter((c) => c && c.name === 'knit_docs')
 
-/**
- * 用户真正问了什么。**「没调工具」有两种完全不同的原因**：
- *   - 问题本身是「查一个事实」→ agent 的反射是 grep，不是挑文档（工具没错，问题形状不对）
- *   - 问题确实需要挑文档 → 那才是工具的可发现性问题
- * 不把提问打出来，这两种就分不开。
- */
 const asked = []
 for (const event of events) {
   if (event.type !== 'user/message') continue
@@ -231,7 +144,6 @@ for (const event of events) {
   if (text.trim()) asked.push(text.trim())
 }
 
-/** agent 实际用了什么工具 —— 「0 次 knit_docs」的对照组证据。 */
 const usedTools = new Map()
 for (const id of order) {
   const name = calls.get(id) && calls.get(id).name
@@ -240,13 +152,7 @@ for (const id of order) {
 const usedLine = [...usedTools.entries()].sort((a, b) => b[1] - a[1])
   .map(([n, c]) => `${n}×${c}`).join('  ')
 
-/**
- * 工作区路径：**从日志里取，不要解码会话目录名。**
- * 目录名把 `/` 和名字里的字面 `-` 都写成 `-`（`…Native-05_LoreFlow-Copilot`），
- * 有歧义，反解会错。运行时上下文那条 plugin 消息里带的是**真路径**。
- */
 let sessionCwd = null
-/** 这次请求实际挂给模型的工具名 —— 用来区分「工具没挂上」和「挂了但没被选」。 */
 let sessionTools = null
 for (const event of events) {
   const d = event.data || {}
@@ -266,17 +172,14 @@ for (const event of events) {
 const workspacePath = sessionCwd || found.dir.split('/').pop()
 const workspaceName = workspacePath.split('/').pop()
 
-/** 在 Knit 自己的仓库里验 ② 是**结构性无效**的（AGENTS.md 点名了每篇文档）。 */
 const inKnitRepo = workspaceName === '08_Knit'
 
-/** `knit_docs` 当时到底挂上了没有 —— 决定「没调」该怎么解释。 */
 const toolRegistered = sessionTools === null ? null : sessionTools.includes('knit_docs')
 
 console.log('═'.repeat(72))
 console.log('Knit v0.11 ② 真机验收')
 console.log('═'.repeat(72))
 console.log(`会话      ${picked.id}`)
-// 工作区用会话目录名还原（`--Users-…-05_LoreFlow-Copilot--` 这种转义名）
 console.log(`工作区    ${workspacePath}`)
 console.log(`日志      ${picked.file}`)
 console.log(`工具调用  ${order.length} 次，其中 knit_docs ${knitCalls.length} 次`)
@@ -285,19 +188,6 @@ console.log(`工具清单  ${sessionTools === null
   ? '(日志里没有 request/header，取不到)'
   : `${sessionTools.length} 个，knit_docs ${toolRegistered ? '在 ✓' : '不在 ✗'}`}`)
 
-/**
- * 宿主新鲜度 —— 「运行中的宿主到底加载了哪一版宿主半边」。
- *
- * 这个问题每次都要问一遍（宿主半边不热加载），而答案**不用猜**：
- * `link:` 插件在宿主启动时读磁盘，所以只要**宿主启动时间晚于 `src/host/*.js`
- * 的 mtime**，跑的就是当前代码。
- *
- * `dsh-web.log` 里是一次**完整启动序列**（各插件的 `apply` → 路由注册 →
- * 末行 `dsh web: http://127.0.0.1:3080/…`），所以它的 mtime 就是这次启动的时间。
- *
- * ⚠️ 这是**推断**（日志按大小轮转，mtime 未必精确等于启动时刻），
- * 所以两个时间都打出来，让人自己看一眼。
- */
 function hostFreshness() {
   const log = join(homedir(), 'Library', 'Application Support',
     'io.github.hairyf.deepseek-harness-desktop', 'logs', 'dsh-web.log')
@@ -404,7 +294,6 @@ if (knitCalls.length === 0) {
   process.exit(1)
 }
 
-// 看每一次 knit_docs：结果有没有 match: 行，下一个工具是什么
 const at = (t) => (t ? new Date(t).toLocaleString('zh-CN') : '(无时间)')
 let verdict = null
 
@@ -430,14 +319,6 @@ knitCalls.forEach((call, i) => {
     const sample = (call.text.match(/(^|\n)\s*(match: .*)/) || [])[2] || ''
     console.log(`  样例          ${sample.trim().slice(0, 90)}…`)
   }
-  /* ── 后续动作：**光是「下一个工具是 bash」判不出「照读整篇」** ──
-   * 实测反例（2026-09-19 `session-c18b5457`）：拿到 20 条 `match:` 之后
-   * 下一个工具是 `bash`，但那条 bash 只是 `pwd && ls -la` —— 一个字的正文都没读。
-   * 只看下一个工具会把这个判成「无效」。
-   *
-   * 所以按**内容读取量**判：`read` 算读正文，`bash` 里只有
-   * `sed -n` / `cat` / `head` / `tail` / `awk` 这类才算。
-   */
   const after = order.slice(idx + 1).map((id) => calls.get(id)).filter(Boolean)
   const argText = (c) => String(c.args == null ? '' : c.args)
   const reads = after.filter((c) => c.name === 'read')
@@ -461,8 +342,6 @@ knitCalls.forEach((call, i) => {
       `${bashReads.length ? `（其中像「读正文」的 ${bashReads.length}）` : ''}`)
   }
 
-  // 只按**最近一次**判定 —— 会话里更早的调用可能发生在实现之前，
-  // 拿它们下结论会误报（这个脚本第一版就犯过）。
   if (!isLast) {
     console.log('  → （历史调用，不参与判定）')
     console.log()

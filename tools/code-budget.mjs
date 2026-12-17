@@ -1,16 +1,3 @@
-#!/usr/bin/env node
-/**
- * Knit · **代码体量预算**（治理用，不随 npm 包发布）。
- *
- * 这个脚本只回答三件事：
- *   1. `src/` 每个文件多少行、总量多少行；
- *   2. 几个**已知大文件**是否超过约定上限（超了就红，要求先拆 / 先删再合）；
- *   3. 测试文件多少行、多少条 —— **条数只报数，不设上限**。
- *      「927 条」不是坏味道：当前 927 条跑完约 3.7 s，平均 ~25 行源码一条；
- *      真正该盯的是大文件与功能重复，而不是把测试删到某个数字。
- *
- * 跑法：`node tools/code-budget.mjs`（npm run budget:code）。
- */
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -24,7 +11,6 @@ const LIMITS = {
   clientPart: 3_500,
 }
 
-/** 递归列出某个目录下的 .js / .mjs 文件。 */
 function walk(dir, out = []) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue

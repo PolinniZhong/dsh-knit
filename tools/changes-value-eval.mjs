@@ -55,14 +55,12 @@ import { join, resolve } from 'node:path'
 import { scan, changesPayload, resetScanMemo, resetGitReaderCache } from '../src/host/index.js'
 import { resetRelationCache } from '../src/host/relations.js'
 
-/** git 一个命令的薄封装：argv 数组、不走 shell、输出按行切。 */
 function git(repo, args, options = {}) {
   return execFileSync('git', ['-C', repo, ...args], {
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, ...options,
   })
 }
 
-/** 提交清单（新→旧）。merge 提交没有「父提交 + 本次改动」这个形状，一律跳过。 */
 function commitList(repo, limit) {
   const raw = git(repo, ['log', '--no-merges', `-n`, String(limit), '--format=%H%x1f%ct%x1f%s'])
   return raw.split('\n').filter(Boolean).map((line) => {
@@ -71,24 +69,12 @@ function commitList(repo, limit) {
   })
 }
 
-/** 某个提交改了哪些文件（工作区相对路径，字典序）。 */
 function filesOf(repo, sha) {
   const raw = git(repo, ['show', '--name-only', '--format=', sha])
   return raw.split('\n').map((s) => s.trim()).filter(Boolean).sort()
 }
 
-/**
- * 回放一次提交，拿到变更关联的结果。
- *
- * ⚠️ **三个缓存必须逐个清掉**，否则整个量尺会变成「所有提交都得到第一次那一份答案」：
- *   · `resetGitReaderCache()` —— git 状态缓存按 root 记 8 秒，而这里 root 是同一个克隆目录；
- *   · `resetScanMemo()`      —— 工作区扫描备忘也是同一个 root；
- *   · `resetRelationCache()` —— 关系事实表按候选集签名缓存（换个提交通常签名就变了，但别赌）。
- * 这三行是本工具成立的**前提**，不是保险。
- */
 async function replayOnce(clone, sha) {
-  // ⚠️ **根提交没有父提交**：`<sha>^` 会直接把 `checkout` 抛出来。这一句原来在 try 外面，
-  // 在 Knit 自己的历史里从没炸过（近 40 个提交离根很远），一换仓库就会炸 —— 换仓库才暴露。
   try {
     git(clone, ['rev-parse', '--verify', '-q', `${sha}^`])
   } catch {
@@ -98,7 +84,6 @@ async function replayOnce(clone, sha) {
     git(clone, ['checkout', '-q', '--detach', `${sha}^`])
     git(clone, ['cherry-pick', '-n', sha])
   } catch (error) {
-    // 冲突 / 空提交：如实跳过，不硬凑
     try { git(clone, ['cherry-pick', '--abort']) } catch { /* 没有可中止的就继续 */ }
     try { git(clone, ['reset', '-q', '--hard']) } catch { /* 同上 */ }
     return { skipped: true, why: String((error && error.stderr) || (error && error.message) || error).split('\n')[0].slice(0, 120) }
@@ -106,8 +91,6 @@ async function replayOnce(clone, sha) {
   resetGitReaderCache()
   resetScanMemo()
   resetRelationCache()
-  // 会话替身只为了 `scan()` 的签名；变更关联**不使用名次**（它固定吃不分档语料），
-  // 所以这里给一个固定任务串 —— 不拿提交信息去诱导排序，也不假装那是「用户的原话」。
   const session = {
     header: { cwd: clone, id: 'value-eval' },
     snapshotEvents: () => [],
@@ -119,14 +102,11 @@ async function replayOnce(clone, sha) {
   return { skipped: false, payload: result }
 }
 
-/** 主流程。 */
 export async function runValueEval({ repo, limit = 40, lookahead = 40, maxFix = 4 } = {}) {
   const source = resolve(repo || '.')
   const head = git(source, ['rev-parse', '--short', 'HEAD']).trim()
-  // 多取 lookahead 个提交，好让**最新**的那些也有「后续」可看
   const all = commitList(source, limit + lookahead)
   const analyzed = all.slice(0, limit)
-  // 每个提交改了什么（一次算好，后面查「后续提交」反复用）
   const filesBySha = new Map(all.map((c) => [c.sha, filesOf(source, c.sha)]))
   const indexOf = new Map(all.map((c, i) => [c.sha, i]))   // 0 = 最新
 
@@ -149,9 +129,6 @@ export async function runValueEval({ repo, limit = 40, lookahead = 40, maxFix = 
       const links = result.links.map((link) => {
         const target = link.target
         const inCommit = touchedSet.has(target)
-        // 「后来被和本次改动的文件**一起**改了」= 实证漏项。
-        // ⚠️ 两个口径都算：`loose` 是「只要同框」，`strict` 额外要求那个后来的提交**是聚焦的**
-        // （文件数 ≤ maxFix）。松口径几乎恒真（release 提交一次动 8 个文件），只配当对照。
         let materialAt = null
         let looseAt = null
         let soloAt = null
@@ -160,11 +137,8 @@ export async function runValueEval({ repo, limit = 40, lookahead = 40, maxFix = 
           if (!f.includes(target)) continue
           if (f.some((x) => touchedSet.has(x))) {
             if (!looseAt) looseAt = `${later.sha.slice(0, 8)}(${f.length})`
-            // 强证据：后来的**聚焦提交**把目标和本次改动的文件一起补上了
             if (f.length <= maxFix && !materialAt) materialAt = later.sha.slice(0, 8)
           } else if (f.length === 1 && !soloAt) {
-            // 弱证据：后来有一次提交**只**改了这一篇（`94b3cb6` 那种「补上漏更」的形态）。
-            // ⚠️ 它比强证据弱：单独改一篇也可能与此无关。所以两层分开报，不合并成一个数。
             soloAt = later.sha.slice(0, 8)
           }
         }
@@ -195,7 +169,6 @@ export async function runValueEval({ repo, limit = 40, lookahead = 40, maxFix = 
     resetRelationCache()
   }
 
-  // ── 汇总 ────────────────────────────────────────────────
   const ok = records.filter((r) => !r.skipped)
   const allLinks = ok.flatMap((r) => r.links || [])
   const testDoc = allLinks.filter((l) => l.isTestDoc)
@@ -215,13 +188,10 @@ export async function runValueEval({ repo, limit = 40, lookahead = 40, maxFix = 
     totals: {
       links: allLinks.length,
       testDocLinks: testDoc.length,
-      // ⚠️ 「本次就改了」这一格**恒为 0**，不是成绩：变更关联**结构上**就把变更文件自己
-      // 排除在结果之外（`exclude = seeds`）。留这个字段是为了让读者看到那条性质。
       alreadyTouchedStructurally: 0,
       solo: solo.length,
       material: material.length,
       noEvidence: noEvidence.length,
-      // 松口径永远 ≥ 严格口径；两个数一起给，读者自己看那个差有多大
       looseMaterial: looseMaterial.length,
     },
     materialCases: material,
@@ -231,14 +201,6 @@ export async function runValueEval({ repo, limit = 40, lookahead = 40, maxFix = 
   }
 }
 
-/**
- * **单提交模式**：只回放一个提交，把它的关联目标全列出来（含「本次是否已带上」）。
- * 用途是**人工核查具体案例** —— 比如某次提交后来被一次「补上漏更」的提交修过，
- * 就来这里看那次提交当时有没有把那一篇牵出来。可复现，不靠记忆。
- *
- * @param {{repo: string, sha: string}} options
- * @returns {Promise<object>} 该提交的完整关联清单
- */
 export async function inspectCommit({ repo, sha }) {
   const source = resolve(repo || '.')
   const full = git(source, ['rev-parse', sha]).trim()
@@ -267,7 +229,6 @@ export async function inspectCommit({ repo, sha }) {
   }
 }
 
-/** 文本报表（stdout 用）。 */
 export function formatValueReport(summary) {
   const t = summary.totals
   const lines = []
@@ -315,7 +276,6 @@ export function formatValueReport(summary) {
   return lines.join('\n')
 }
 
-/* ── CLI ───────────────────────────────────────────────── */
 const invokedDirectly = process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop())
 if (invokedDirectly) {
   const argOf = (name, fallback) => {

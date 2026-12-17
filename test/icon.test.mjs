@@ -1,11 +1,3 @@
-/**
- * 图标测试：Knit 的 mono SVG 图标（右边栏 / guide 胶囊 / tab 芯片）。
- *
- * 图标是内联在客户端代码里的（无构建步骤，加载期不能读文件），
- * 源文件在 `assets/knit-icon-24-mono-4px.svg` —— 这里同时守住两者一致。
- *
- * 跑法：node --test test/
- */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -22,7 +14,6 @@ const SVG_SOURCE = readFileSync(
   'utf8',
 )
 
-/* ── 图标本体 ───────────────────────────────────────── */
 
 test('图标：渲染成 svg，带正确的 viewBox 与描边参数', () => {
   const { exports } = loadClientModule()
@@ -82,7 +73,6 @@ test('图标：内联的 path 与 assets 里的源文件逐字一致', () => {
   )
 })
 
-/* ── 配色（2026-10-07 用户改口：不再自己写死黑白，**走 DSH 官方主文本色令牌**）── */
 
 test('配色：跟随 DSH 主文本色令牌，不写死 #000 / #fff', () => {
   assert.match(
@@ -110,7 +100,6 @@ test('配色：图标不依赖面板先渲染（样式表由图标自己保证�
   )
 })
 
-/* ── 用在哪儿 ───────────────────────────────────────── */
 
 test('tab 芯片标题：图标 + 名称，且不再用 emoji', () => {
   const { exports } = loadClientModule()

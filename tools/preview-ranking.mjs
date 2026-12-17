@@ -53,18 +53,12 @@ import { resolve } from 'node:path'
 import { collectDocs, scan, readDocument } from '../src/host/index.js'
 import { pickSnippet } from '../src/host/tool.js'
 
-/* ── 参数 ───────────────────────────────────────────── */
 
 const argv = process.argv.slice(2)
 const looksLikePath = (s) => typeof s === 'string' && (s.startsWith('/') || s.startsWith('.'))
 const root = resolve(looksLikePath(argv[0]) ? argv[0] : '.')
 const given = looksLikePath(argv[0]) ? argv.slice(1) : argv
 
-/**
- * 内置对照问法：**同一个工作区，两种问题形状**。
- * 一句是「要清单 + 要大意」（`knit_docs` 的靶心），一句是「查一个事实」
- * （grep 的靶心）。并排看，差别一目了然。
- */
 const FALLBACK = [
   '这个项目里讲内容生产流程的文档是哪几篇？各自侧重什么？',
   '当初为什么决定不引入向量检索？简要回答。',
@@ -72,34 +66,18 @@ const FALLBACK = [
 
 const questions = given.length > 0 ? given : FALLBACK
 
-/**
- * 「要清单」的词面线索（判据③）。
- *
- * ⚠️ **这是线索，不是判定。** 它只负责把可疑的问法顶出来让人自己看一眼 ——
- * 判据③ 的实质是「这句问出来，答案是一句话，还是一张表？」。
- * 宁可放过，也不要误伤：所以只收**明确在要枚举**的说法。
- */
 const LIST_CUE = /哪几篇|哪几份|哪几个|哪些文档|哪些文件|有哪些|各自|分别|列一下|列出|盘点|汇总|都有什么|都讲了什么|一览/
 
-/* ── 语料与词频 ─────────────────────────────────────── */
 
 const started = Date.now()
 const corpus = await collectDocs(root)
 
-/**
- * 每个词在**全文**里有几篇命中。
- * 这里仍然自己读盘、不用 `haystack` —— 要回答的是「`grep` 能不能穷举」，
- * 得用与打分完全独立的证据链（v0.20 起 `haystack.body` 也是全文了，
- * 但它是**打分输入**，拿它当答案等于自证）。
- * 上限仍是 `DOC_MAX_BYTES`（512KB）截断后的正文。
- */
 const texts = []
 for (const doc of corpus.docs) {
   try {
     const read = await readDocument(root, doc.rel)
     if (read && read.ok === true) texts.push(read.text.toLowerCase())
   } catch {
-    /* 读不了就当它不存在，不影响判定 */
   }
 }
 
@@ -107,7 +85,6 @@ const df = (term) => texts.filter((t) => t.includes(String(term).toLowerCase()))
 
 const baseName = (rel) => (rel.split('/').pop() || rel).replace(/\.[^.]+$/, '')
 
-/* ── 预演 ───────────────────────────────────────────── */
 
 let bad = 0
 
@@ -124,7 +101,6 @@ for (const [qi, question] of questions.entries()) {
   console.log(`问法 ${qi + 1}  「${question}」`)
   console.log()
 
-  // limit 用工具的默认值（5），好让名次与真实调用可比
   const payload = await scan(root, 5, { sort: 'relevance', query: question })
   const terms = Array.isArray(payload.keywords) ? payload.keywords : []
 
@@ -140,7 +116,6 @@ for (const [qi, question] of questions.entries()) {
     continue
   }
 
-  // 每个命中词带 df —— 「grep 够不够用」就看这串数字
   console.log(`命中词    ${terms.map((t) => `${t}(${df(t)})`).join(' / ')}`)
   console.log()
 
@@ -171,7 +146,6 @@ for (const [qi, question] of questions.entries()) {
   console.log()
   console.log(`  候选 ${rows.length} 篇，其中 ${withSnippet} 篇带 \`match:\` 段落`)
 
-  /* ── 判据①：主题在语料里有多宽 ───────────────────── */
 
   const top = rows[0]
   const longest = Math.max(...terms.map((t) => String(t).length))
@@ -199,16 +173,6 @@ for (const [qi, question] of questions.entries()) {
     }
   }
 
-  /* ── 判据③：这句话是在要「一件事的答案」，还是在要「一份清单」？ ──
-   *
-   * **排序算不出来这一条** —— 上面两条都过了，问法仍然可能是坏的。
-   * 2026-09-19 第三轮真机就是栽在这里：问的是「讲内容生产流程的是**哪几篇**？
-   * **各自**侧重什么？」→ 排序完美（20/20 带 `match:`），但 agent 一看这问法就
-   * 开了 `limit: 20`，拿到 20 条路径去翻其中几篇，**② 再也判不出来**。
-   *
-   * 所以用词面线索挡一道。**只是线索，不是判定** —— 真懂的还是人：
-   * 「这句问出来，答案是一句话，还是一张表？」
-   */
   const listCue = LIST_CUE.exec(question)
   if (listCue) {
     notes.push(`**问法在要清单**（出现「${listCue[0]}」）：agent 多半会开大 \`limit\`，` +
@@ -232,7 +196,6 @@ for (const [qi, question] of questions.entries()) {
   console.log()
 }
 
-/* ── 收尾 ───────────────────────────────────────────── */
 
 console.log('═'.repeat(72))
 if (bad === 0) {

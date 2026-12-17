@@ -23,14 +23,6 @@
  * 零依赖。
  */
 
-/**
- * 拿一份 schema 校验一个值。
- *
- * @param {object} schema - 工具自己的 schema
- * @param {unknown} value - 要校验的值
- * @param {string} [path] - 出错定位的前缀（递归时自动加长）
- * @returns {string[]} 错误列表；空数组 = 通过
- */
 export function validateAgainst(schema, value, path = 'value') {
   const errors = []
   if (schema.enum && !schema.enum.includes(value)) {
@@ -47,8 +39,6 @@ export function validateAgainst(schema, value, path = 'value') {
     for (const [key, child] of Object.entries(value)) {
       const sub = (schema.properties || {})[key]
       if (!sub) {
-        // 只有显式 `additionalProperties: false` 才算错 —— 没写这个键的 schema
-        // 允许额外字段（`PARAMETERS` 就是这种）。
         if (schema.additionalProperties === false) {
           errors.push(`"${path}.${key}" is not a declared property (additionalProperties: false)`)
         }
@@ -78,12 +68,6 @@ export function validateAgainst(schema, value, path = 'value') {
   return errors
 }
 
-/**
- * 断言用：把错误列表压成一行可读文本。
- *
- * @param {string[]} errors - `validateAgainst()` 的结果
- * @returns {string} 文本
- */
 export function describeErrors(errors) {
   return errors.length === 0 ? '' : errors.join('; ')
 }

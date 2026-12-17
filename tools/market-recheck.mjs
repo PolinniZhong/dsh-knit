@@ -41,7 +41,6 @@ const NPM_VERSION_SPLIT = 'https://api.npmjs.org/versions/dsh-knit/last-week'
 const PKG = 'dsh-knit'
 const PROBE = 'react' // 空洞探针
 
-/** 上一次人工测得的基线（2026-09-23），用来出对照表 */
 const BASELINE = {
   measuredAt: '2026-09-23',
   version: '0.13.0',
@@ -52,7 +51,6 @@ const BASELINE = {
   screenshots: 3,
 }
 
-/** 取包元数据（为了拿 dist-tags.latest —— 形状判读要用它） */
 const NPM_PKG_META = `https://registry.npmjs.org/${PKG}`
 
 /**
@@ -107,7 +105,6 @@ async function getText(url) {
   return res.text()
 }
 
-/** 把两条日曲线对齐，标出探针为 0 的日子（= 没统计到，不是没人下载）。 */
 function alignDaily(pkgDays, probeDays) {
   const probe = new Map((probeDays || []).map((d) => [d.day, d.downloads]))
   return (pkgDays || []).map((d) => ({
@@ -122,7 +119,6 @@ async function main() {
   kv('检查时间', new Date().toISOString())
   kv('下载窗口', `${from} → ${to}（${days} 天）`)
 
-  /* ── 一、市场索引 ─────────────────────────────────── */
   head('一、市场索引（awesome-dsh-plugin）')
   try {
     const idx = await getJson(MARKET_INDEX)
@@ -141,7 +137,6 @@ async function main() {
       }
       line(`  索引条目数: ${items.length}`)
       line()
-      // 两列宽度都按最长值算：第一列要放 install 命令（39 字符），第二列放基线里的同一条
       const W1 = 12
       const W2 = Math.max(24, BASELINE.install.length + 2, String(BASELINE.downloads).length + 14)
       line(`  ${'字段'.padEnd(W1)}${'上次 ' + BASELINE.measuredAt}`)
@@ -152,9 +147,6 @@ async function main() {
       row('stars', BASELINE.stars, now.stars ?? '❌ null')
       row('downloads', `${BASELINE.downloads}（${BASELINE.downloadsWindow}）`, now.downloads ?? '❌ null')
       row('install', BASELINE.install, now.install ?? '❌ null')
-      // ⚠️ 2026-10-16 起这里的 **3 → 2 是预期的**：`screenshot-all.png` 画的是「全部」档，
-      //    而那个 UI 视图在 v0.23.1 已被删除 ⇒ 已主动从 `knit/screenshots.json` 撤下
-      //    （等站点每日 UTC 02:23 重建后生效）。**不是站点丢了截图。**
       row('screenshots', BASELINE.screenshots, now.screenshots)
 
       line()
@@ -179,7 +171,6 @@ async function main() {
     line(`  ❌ 取索引失败：${e.message}`)
   }
 
-  /* ── 二、市场页面是否渲染了 README ────────────────── */
   head('二、市场详情页的 README 渲染')
   try {
     const html = await getText(PAGE_ZH)
@@ -193,8 +184,6 @@ async function main() {
     line(`  ❌ 取页面失败：${e.message}`)
   }
 
-  /* ── 三、npm 下载量（避开空洞） ───────────────────── */
-  /** 形状判读的两个读数，算完给 §五 出总结论 */
   let coverageDays = null
   let latestShare = null
 
@@ -218,12 +207,9 @@ async function main() {
     kv('其中非零', realNonZero.length)
     kv('非零合计', realNonZero.reduce((s, r) => s + r.n, 0))
 
-    // ★ 判据一：**日覆盖度** —— 非空洞且有量的天数。
-    //   真包 23–24/24；发布日一次小尖峰只有 2–9/24。
     coverageDays = realNonZero.length
     kv('★ 日覆盖度', `${coverageDays} / ${real.length} 个可测日`)
 
-    // 仅作参考，**不再是判据**（它分不出真人和爬虫）
     let best = 0
     let cur = 0
     for (const r of rows) {
@@ -242,7 +228,6 @@ async function main() {
     line(`  ❌ 取下载曲线失败：${e.message}`)
   }
 
-  /* ── 四、按版本拆分 —— ★ 判据二：latest 占比 ─────── */
   head('四、按版本拆分（last-week）—— ★ 判据二：latest 占比')
   try {
     const [split, meta] = await Promise.all([
@@ -263,8 +248,6 @@ async function main() {
       }
       kv('合计', total)
 
-      // ★ 判据二：**latest 占比**。人只装 latest（真包 60–80%）；
-      //   枚举会把每个版本各取一遍 ⇒ 各版本均分 11–15%。
       if (latest && dl[latest] !== undefined && total > 0) {
         latestShare = (dl[latest] / total) * 100
         kv('★ latest 占比', `${latestShare.toFixed(1)}%（${latest}）`)
@@ -287,7 +270,6 @@ async function main() {
     line(`  ❌ 取版本拆分失败：${e.message}`)
   }
 
-  /* ── 五、形状判读（总结论） ───────────────────────── */
   head('五、形状判读 —— 一句话结论')
   line()
   kv('日覆盖度', coverageDays === null ? '取数失败' : `${coverageDays} 天（门槛 ≥ ${FLOOR_COVERAGE_DAYS}）`)

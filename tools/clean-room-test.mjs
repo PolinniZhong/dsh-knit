@@ -29,10 +29,8 @@ import { fileURLToPath } from 'node:url'
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..')
 const tmp = mkdtempSync(join(tmpdir(), 'knit-cleanroom-'))
-/** 自带 npm 缓存：不去碰用户那个 `~/.npm`（有的机器上是 root 所有，会 EPERM），也顺带更「清洁」。 */
 const cache = join(tmp, 'npm-cache')
 
-/** 跑一条命令，把 stdout / stderr 收成字符串；不抛，失败也拿得到输出。 */
 function run(cmd, args, cwd) {
   try {
     return { code: 0, out: execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 128 * 1024 * 1024 }) }
@@ -41,7 +39,6 @@ function run(cmd, args, cwd) {
   }
 }
 
-/** 从 `node --test` 的两种报告器里取计数（spec 是 `ℹ pass 662`，TAP 是 `# pass 662`）。 */
 function count(out, label) {
   const m = out.match(new RegExp(`^\\s*(?:[ℹ#]\\s*)?${label}\\s+(\\d+)\\s*$`, 'm'))
   return m ? Number(m[1]) : null

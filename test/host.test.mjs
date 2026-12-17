@@ -1,8 +1,3 @@
-/**
- * 宿主半边测试：解析、越界防护、相关性排序、对话事件提取。
- *
- * 跑法：node --test test/
- */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
@@ -24,14 +19,8 @@ import {
 import { extractKeywords, rankByRelevance, topicLabel } from '../src/host/relevance.js'
 import { makeWorkspace } from './fixture.mjs'
 
-/** 测试自带样本工作区（临时目录），不依赖仓库/包的目录布局。 */
 const PROJECT_ROOT = makeWorkspace()
 
-/**
- * 造一个假的宿主会话对象。
- * @param {Array<object>} events - 会话事件
- * @returns {object} 假会话
- */
 function fakeSession(events) {
   return {
     header: { cwd: PROJECT_ROOT },
@@ -39,24 +28,10 @@ function fakeSession(events) {
   }
 }
 
-/**
- * 造一条会话事件。
- * @param {string} type - 事件类型
- * @param {number} seq - 序号
- * @param {object} data - 载荷
- * @returns {object} 事件
- */
 function ev(type, seq, data) {
   return { type, seq, time: Date.now(), data }
 }
 
-/**
- * 造一条用户消息事件。
- * @param {number} seq - 序号
- * @param {string} text - 文本
- * @param {string} kind - source.kind
- * @returns {object} 事件
- */
 function userMessage(seq, text, kind = 'user') {
   return ev('user/message', seq, {
     role: 'user',
@@ -65,19 +40,12 @@ function userMessage(seq, text, kind = 'user') {
   })
 }
 
-/**
- * 造一条助手消息事件。
- * @param {number} seq - 序号
- * @param {string} text - 文本
- * @returns {object} 事件
- */
 function assistantMessage(seq, text) {
   return ev('assistant/message', seq, {
     message: { role: 'assistant', content: [{ type: 'text', text }] },
   })
 }
 
-/* ── parseMarkdown ─────────────────────────────────── */
 
 test('parseMarkdown: 跳过 YAML frontmatter，取 H1 与首段', () => {
   const head = ['---', 'title: x', '---', '', '# 我的标题', '', '这是第一段正文。', '', '## 二级', '第二段'].join('\n')
@@ -101,7 +69,6 @@ test('parseMarkdown: 摘要按 60 字截断并加省略号', () => {
   assert.ok(summary.endsWith('…'))
 })
 
-/* ── 扫描 ──────────────────────────────────────────── */
 
 test('collectDocs: 扫到工作区 Markdown，且 mtime 倒序', async () => {
   const { docs } = await collectDocs(PROJECT_ROOT)
@@ -118,7 +85,6 @@ test('collectDocs: 跳过 node_modules 与隐藏目录', async () => {
   assert.ok(!docs.some((d) => d.rel.split('/').some((seg) => seg.startsWith('.'))), '不应包含隐藏目录')
 })
 
-/* ── readDocument 越界防护 ──────────────────────────── */
 
 test('readDocument: 正常路径可读', async () => {
   const r = await readDocument(PROJECT_ROOT, 'README.md')
@@ -138,9 +104,6 @@ test('readDocument: 拒绝绝对路径逃逸', async () => {
 })
 
 test('readDocument: 拒绝不可预览的类型（媒体 / 第一批范围外的源码后缀）', async () => {
-  // v0.19：这条断言以前叫「拒绝非 Markdown」，判据是 `.md$` 正则。
-  // 现在由分类层回答「能不能预览」—— 图片不能（走 /api/raw），
-  // `.go` 也不能（**明确不在第一批范围内**，需求 §5）。
   const image = await readDocument(PROJECT_ROOT, 'assets/shot.png')
   assert.equal(image.ok, false)
   assert.equal(image.code, ERROR_CODES.notPreviewable)
@@ -155,12 +118,10 @@ test('readDocument: v0.19 起代码文件可读，并带上分类结论', async 
   assert.equal(r.ok, true)
   assert.equal(r.kind, 'code')
   assert.equal(r.language, 'json')
-  // 代码的标题是文件名本身 —— 不拿 `parseMarkdown` 去猜（`#` 在 shell / yaml 里是注释）
   assert.equal(r.title, 'package.json')
   assert.match(r.text, /"name"/)
 })
 
-/* ── 相关性引擎 ─────────────────────────────────────── */
 
 test('extractKeywords: 中文取到有意义的词，滤掉虚词', () => {
   const kws = extractKeywords([
@@ -175,11 +136,8 @@ test('extractKeywords: 中文取到有意义的词，滤掉虚词', () => {
 })
 
 test('extractKeywords: 最新消息只出现一次的词也保留，旧消息的要重复才要', () => {
-  // 旧消息刻意用**不重复**的音节：n-gram 是滑窗，重复音节会把自己的 2-gram
-  // 数成两次，那样测的就不是「门槛」而是「重叠计数」了（见下一条用例）。
   const kws = extractKeywords(['最新话题甲甲甲', '很久以前的话题乙丙丁'], 5)
   assert.ok(kws.length > 0, '应取到词')
-  // 旧消息里的词只出现一次、且不在最新消息里 → 整段滤掉
   assert.ok(
     kws.every((k) => !/[乙丙丁]/.test(k.term)),
     `不该出现只在旧消息里露过一次的词：${kws.map((k) => k.term).join('/')}`,
@@ -188,23 +146,15 @@ test('extractKeywords: 最新消息只出现一次的词也保留，旧消息的
 })
 
 test('extractKeywords: 重叠的 n-gram 会把「只出现一次」数成两次（已知行为）', () => {
-  // 「乙乙乙」里 2-gram「乙乙」占两个重叠窗口 → seen = 2，于是过得了中文那道门槛。
-  // 这是滑窗式 n-gram 的固有性质（不是 v0.6 引入的），记在这里免得以后被当成回归。
-  // 真实语料里重复音节的概率远低于这里，所以影响有限；
-  // 而即便漏进来，语料里不存在的词也会被 IDF 归零，不影响排序。
   const kws = extractKeywords(['别的话题', '很久以前的话题乙乙乙'], 30)
   assert.ok(kws.some((k) => k.term === '乙乙'), '重叠窗口应当计入两次')
 })
 
 test('extractKeywords: 丢掉首尾是虚词的跨词碎片，但保住真词的构词成分', () => {
-  // 碎片：n-gram 把相邻两个词的字粘起来，首/尾落在纯虚词上
   const fragments = extractKeywords(['把图片和视频都放进来'], 30).map((k) => k.term)
   assert.ok(!fragments.includes('图片和'), `尾字是虚词的 3-gram 应被丢掉：${fragments.join('/')}`)
   assert.ok(!fragments.includes('和视频'), `首字是虚词的 3-gram 应被丢掉：${fragments.join('/')}`)
 
-  // 真词：以「上/下/中」这类**构词成分**开头（它们在 CN_STOP_CHARS 里，但不在窄集里）。
-  // 各自单独作为**最新**那条消息 —— 中文 n-gram 要「出现 2 次」或「在最新消息里」
-  // 才过门槛，塞进旧消息里会被门槛拦掉，那测的就不是首尾判定了。
   const up = extractKeywords(['上传这张截图'], 30).map((k) => k.term)
   assert.ok(up.includes('上传'), `「上传」是真词，应保留：${up.join('/')}`)
   const ctx = extractKeywords(['注意上下文里的路径'], 30).map((k) => k.term)
@@ -245,9 +195,7 @@ test('rankByRelevance: 没有关键词时全部 0 分且不打乱顺序', () => 
   assert.deepEqual(matched, [], '没有关键词就没有 matched')
 })
 
-/* ── v0.6：BM25 的三条新行为 ─────────────────────────── */
 
-/** 造一条文档：haystack 口径与宿主一致（v0.20：整篇正文转小写，不再截窗口）。 */
 function bm25Doc(rel, { title = '', summary = '', body = '' }, mtimeMs) {
   return {
     rel,
@@ -262,9 +210,6 @@ function bm25Doc(rel, { title = '', summary = '', body = '' }, mtimeMs) {
 
 test('rankByRelevance: IDF 让高频词不再霸榜（v0.6 核心行为）', () => {
   const now = Date.now()
-  // 「knit」出现在**每一篇**（df = N）→ idf 接近 0；「排序」只出现在一篇 → idf 高。
-  // 旧引擎按命中次数算，满篇 knit 的那篇必赢 —— 这正是评测集里两个陷阱用例失败的原因。
-  // ⚠️ 项目名必须真的铺开在多数文档里，否则 df=1，测的就不是 IDF 了。
   const docs = [
     bm25Doc('noise.md', { title: 'knit', body: 'knit '.repeat(40) }, now),
     bm25Doc('topic.md', { title: '排序', body: 'knit 排序 相关性排序 关键词 排序 命中' }, now),
@@ -277,7 +222,6 @@ test('rankByRelevance: IDF 让高频词不再霸榜（v0.6 核心行为）', () 
 
 test('rankByRelevance: 长度归一化压住「长文档堆词」（v0.6 核心行为）', () => {
   const now = Date.now()
-  // 两篇都命中 3 次，但一篇是长文 —— 旧引擎只看命中次数，两者同分。
   const docs = [
     bm25Doc('short.md', { title: '排序', body: '排序 排序 排序' }, now),
     bm25Doc('long.md', { title: '归档', body: `排序 排序 排序${'填充'.repeat(700)}` }, now),
@@ -294,7 +238,6 @@ test('rankByRelevance: 语料里没有的词不贡献分数（df = 0 → idf = 0
     bm25Doc('a.md', { title: '排序', body: '相关性排序' }, now),
     bm25Doc('b.md', { title: '媒体', body: '图片与视频' }, now),
   ]
-  // 一个语料里根本不存在、但权重极高的词，不该把任何一篇抬起来
   const { docs: ranked, maxRaw, matched } = rankByRelevance(
     docs, [{ term: 'zqxwv', weight: 9999 }], now,
   )
@@ -305,8 +248,6 @@ test('rankByRelevance: 语料里没有的词不贡献分数（df = 0 → idf = 0
 
 test('rankByRelevance: 字段全空（media 的 summary/body）不产生 NaN', () => {
   const now = Date.now()
-  // kind=media 时每篇的 summary 与 body 都是空串 → avgdl 为 0。
-  // 不做短路的话这里会除零，NaN 会顺着 maxRaw 污染全部文档的分数。
   const docs = [
     bm25Doc('shot.png', { title: 'knit-screenshot.png' }, now),
     bm25Doc('clip.mp4', { title: 'knit-clip.mp4' }, now),
@@ -320,7 +261,6 @@ test('rankByRelevance: 字段全空（media 的 summary/body）不产生 NaN', (
 test('rankByRelevance: matched 只回语料里真实存在的词，且按权重降序', () => {
   const now = Date.now()
   const docs = [bm25Doc('a.md', { title: '排序', body: '相关性排序' }, now)]
-  // 三个词：两个语料里有，一个没有
   const { matched } = rankByRelevance(docs, [
     { term: '排序', weight: 10 },
     { term: 'zzzz', weight: 900 },
@@ -333,7 +273,6 @@ test('topicLabel: 用、连接前几个词', () => {
   assert.equal(topicLabel([{ term: '相关性' }, { term: '排序' }, { term: 'sidebar' }]), '相关性、排序、sidebar')
 })
 
-/* ── scan 与排序模式 ────────────────────────────────── */
 
 test('scan: sort=time 时 score 为 null 且 mode 为 time', async () => {
   const r = await scan(PROJECT_ROOT, 10, { session: fakeSession([]), sessionId: 's', sort: 'time' })
@@ -382,9 +321,6 @@ test('scan: 不把内部 haystack 泄漏给浏览器', async () => {
 })
 
 test('publicScanPayload: 装配层的内部输入（ranked / raw / matchedTerms / head）不下发', async () => {
-  // v0.14：`scan()` 多了一个 `ranked` 键（全量名次，含 `raw`、`matchedTerms`、`head`、`haystack`），
-  // 那是 `buildContextFor()` 的输入。**HTTP 路由与 agent 工具都只许返回 publicScanPayload() 的产物** ——
-  // 直接 `sendJson(payload)` 会把它们全发出去（还会让响应体大好几倍）。
   const session = fakeSession([userMessage(1, '相关性排序 相关性排序')])
   const raw = await scan(PROJECT_ROOT, 10, { session, sessionId: 's', sort: 'relevance' })
   assert.ok(Array.isArray(raw.ranked) && raw.ranked.length > 0, 'scan 内部应当保留全量名次')
@@ -397,11 +333,9 @@ test('publicScanPayload: 装配层的内部输入（ranked / raw / matchedTerms 
   for (const forbidden of ['"raw"', 'matchedTerms', '"strength"', '"haystack"', '"head"']) {
     assert.ok(!serialized.includes(forbidden), `公开载荷不该出现 ${forbidden}`)
   }
-  // 原来那些字段一个不少
   for (const key of ['ok', 'root', 'kind', 'total', 'truncated', 'sessionId', 'mode', 'topic', 'keywords', 'docs']) {
     assert.ok(key in pub, `公开载荷缺了 ${key}`)
   }
-  // 时间序时 ranked 是空数组，一样要剥掉
   const timePub = publicScanPayload(await scan(PROJECT_ROOT, 5, { sessionId: 's', sort: 'time' }))
   assert.ok(!('ranked' in timePub))
 })
@@ -412,7 +346,6 @@ test('scan: limit 生效', async () => {
   assert.ok(r.total >= r.docs.length)
 })
 
-/* ── task：当前任务的原文引用（v0.14 / SDD §12）────────── */
 
 test('scan: task 取最新一条有实质内容的用户消息原文', async () => {
   const session = fakeSession([
@@ -467,7 +400,6 @@ test('publicScanPayload: task 也不下发（响应形状与 v0.13 逐字一致�
   assert.ok(raw.task.length > 0, 'scan 内部有 task')
   const pub = publicScanPayload(raw)
   assert.ok(!('task' in pub), '公开载荷不该有顶层 task —— 它由 context.task 带出去')
-  // 时间序同样要剥掉
   const timePub = publicScanPayload(await scan(PROJECT_ROOT, 5, { sessionId: 's', sort: 'time' }))
   assert.ok(!('task' in timePub))
 })
@@ -486,14 +418,11 @@ test('context.js: buildContext 原样透传 task，不给就是空串', async ()
   assert.equal(buildContext({ ranked: [], task: '修 Context Pack 的右栏' }).task, '修 Context Pack 的右栏')
   assert.equal(buildContext({ ranked: [] }).task, '')
   assert.equal(buildContext({ ranked: [], task: null }).task, '', '非字符串一律当没给')
-  // 一个字都不加工：不折叠、不截断（截断是调用方的事）
   const weird = '  原样   带过去  '
   assert.equal(buildContext({ ranked: [], task: weird }).task, weird)
 })
 
-/* ── 图片与视频：扫描、类型过滤、Range、安全边界 ──────── */
 
-/** 建一个临时工作区并写入若干文件，跑完自动清理。 */
 async function withTempFiles(files, fn) {
   const dir = await mkdtemp(join(tmpdir(), 'knit-media-'))
   try {
@@ -623,13 +552,6 @@ test('mediaInfo: 文件不存在回 notFound', async () => {
   })
 })
 
-/* ── 符号链接工作区：交给宿主打开的路径必须是 realpath（v0.19 修订） ──
-   现象：工作区根是一条符号链接时（实测 `DSH_Skill_Trace -> 10_DSH_Skill_Trace`），
-   客户端「打开 / 定位」一律报 `Path has no verified Host path`；真实目录（08_Knit）没事。
-   判据在 DSH 自己那里：`verifyDesktopPath()` 要求
-   `fs.processPath(await fs.resolve(fs.processPathFromHostPath(p))) === p`，
-   而 `dsh-fs-local` 的 targetKey 落的是 `realpath()` ⇒ **含未展开链接的路径必然过不了**。
-   ⇒ 宿主下发的 `hostRoot` 与每条记录的 `path` 都要先展开。 */
 
 test('路径：工作区根是符号链接时，hostRoot 与每条 path 都已展开', async () => {
   const linkDir = await mkdtemp(join(tmpdir(), 'knit-link-'))
@@ -649,12 +571,10 @@ test('路径：工作区根是符号链接时，hostRoot 与每条 path 都已�
       assert.equal(doc.path.startsWith(payload.hostRoot), true, 'path 落在 canonical 根下')
     }
 
-    // 相对路径一字不变：展开链接不该改变 rel（检索 / 上下文 / 生命周期全靠它）
     const direct = await scan(PROJECT_ROOT, 10, { sessionId: 's', sort: 'time' })
     assert.deepEqual(docs.map((d) => d.rel).sort(), (direct.docs || []).map((d) => d.rel).sort(),
       'root 换成符号链接后 rel 集合必须完全一致')
 
-    // `/api/doc` 那条路给客户端的 path 也要展开 —— 它是「正文到手后校正」的依据
     const doc = await readDocument(link, docs[0].rel)
     assert.equal(doc.ok, true)
     assert.equal(realpathSync(doc.path), doc.path, '/api/doc 给的 path 必须是 realpath')

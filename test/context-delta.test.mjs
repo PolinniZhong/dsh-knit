@@ -1,18 +1,3 @@
-/**
- * Knit v0.15 · **Context Snapshot / Delta / Usage 的行为测试**
- *
- * 这里测的是「Knit 把上下文交出去之后，到底发生了什么」——
- * Context Snapshot（交出去那一刻的三层排序）· Context Delta（两次之间谁进谁出）
- * · Usage（某次真实的读落在哪一层）。
- *
- * 六条纪律，每一条都对应一组用例：
- *   1. **无变化不记新快照** —— 否则 5 秒轮询会把同一份上下文记成几十份，Delta churn 全是噪音；
- *   2. **游标幂等** —— 同一批事件喂两遍，读只算一遍；
- *   3. **会话隔离** —— A 会话的读不许进 B 会话的报告；
- *   4. **内存有上限** —— 会话数 / 读过的篇数 / Delta 条数都有硬上限（LRU）；
- *   5. **失败降级** —— store 给错了、事件是 null、pack 是 undefined，都不许抛，只返回空结果；
- *   6. **没有分数** —— Usage 里只有计数与事实（`primaryFollowThrough` 是布尔，不是成功率）。
- */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -24,7 +9,6 @@ import {
 
 const ROOT = '/w'
 
-/** 造一份 Context Pack（只给测试要用的字段）。 */
 function pack(options = {}) {
   const rows = (list) => (list || []).map((rel) => ({ rel }))
   return {
@@ -38,7 +22,6 @@ function pack(options = {}) {
   }
 }
 
-/** 造一批 read 事件：`pairs` 是 `[rel, seq]`。 */
 function readEvents(pairs, startSeq = 100) {
   const events = []
   let seq = startSeq
@@ -80,7 +63,6 @@ test('快照：内容完全相同就不记新快照（否则轮询会灌进几�
   assert.equal(noteSnapshot(store, 's1', p, { seq: 7, at: 300 }), null)
   const usage = usageFor(store, 's1')
   assert.equal(usage.stats.churn.deltas, 0)
-  // 时间戳要跟着往前推，不能停在第一次
   assert.equal(usage.at, 300)
   assert.equal(usage.seq, 7)
 })
@@ -131,7 +113,6 @@ test('使用情况：快照之外的读如实记成 outside，不解释成「失
   assert.equal(usage.stats.outside, 2)
   assert.deepEqual(usage.stats.outsideReads.sort(), ['y.md', 'z.md'])
   assert.equal(usage.stats.primaryFollowThrough, false)
-  // v0.16：读过但读在包外 ⇒ 'outside'。null 只留给「一次都还没读」
   assert.equal(usage.stats.firstReadTier, 'outside')
   const outside = usage.reads.find((r) => r.rel === 'z.md')
   assert.equal(outside.tier, null)
@@ -144,7 +125,6 @@ test('使用情况：Knit 还没给过上下文就自己读了 ⇒ 那一篇算 
   ingestEvents(store, 's1', readEvents([['a.md', 10]], 100), { root: ROOT })
   const usage = usageFor(store, 's1')
   assert.equal(usage.stats.outside, 1)
-  // 一份快照都没给过 ⇒ 那一读只能算包外
   assert.equal(usage.stats.firstReadTier, 'outside')
   assert.equal(usage.stats.firstReadEpoch, null)
   assert.equal(usage.stats.primaryFollowThrough, false)
@@ -152,21 +132,15 @@ test('使用情况：Knit 还没给过上下文就自己读了 ⇒ 那一篇算 
 
 test('使用情况：读的时候用的是**当时**那份快照，不是最新那份', () => {
   const store = createStore()
-  // 第一份：a.md 在 Primary
   noteSnapshot(store, 's1', pack({ primary: ['a.md'], supporting: ['b.md'] }), { seq: 5, at: 100 })
-  // 读发生在 seq 150 —— 此时生效的是第一份
   ingestEvents(store, 's1', readEvents([['a.md', 300]], 300), { root: ROOT })
-  // 之后上下文换了：a.md 掉到 Related
   noteSnapshot(store, 's1', pack({ supporting: ['b.md'], related: ['a.md'] }), { seq: 400, at: 400 })
 
   const usage = usageFor(store, 's1')
   const row = usage.reads.find((r) => r.rel === 'a.md')
-  // v0.16：`tier` / `rank` / `outside` 全是**读那一刻**冻结的归因，
-  // 因此行上的 `tier` 与 `firstTier` 一致 —— 不许等出报告时再拿最新快照重判。
   assert.equal(row.firstTier, 'primary')
   assert.equal(row.tier, 'primary')
   assert.equal(row.outside, false)
-  // 换过上下文 ⇒ 两个 Epoch；那一读只算进**它当时**那个 Epoch 的主看篇
   assert.equal(usage.stats.churn.epochs, 2)
   assert.equal(usage.epochs.length, 2)
   assert.equal(usage.epochs[0].primary.read, true)
@@ -232,7 +206,6 @@ test('内存上限：读过的篇目按 LRU 砍到上限', () => {
 
   const usage = usageFor(store, 's1')
   assert.equal(usage.reads.length, MAX_READS_PER_SESSION)
-  // 保留的是**最近**读的那批
   assert.equal(usage.reads[usage.reads.length - 1].rel, `doc${MAX_READS_PER_SESSION + 24}.md`)
   assert.equal(usage.reads.find((r) => r.rel === 'doc0.md'), undefined)
 })
@@ -255,11 +228,9 @@ test('内存上限：Delta 只留最近若干条，churn 仍是累计值', () =>
   }
   const usage = usageFor(store, 's1')
   const changes = MAX_DELTAS_PER_SESSION + 5
-  // churn 是**累计**的：明细数组被砍到上限，但「变过几次」不砍
   assert.equal(usage.stats.churn.deltas, changes)
   assert.equal(usage.stats.churn.retained, MAX_DELTAS_PER_SESSION)
   assert.equal(store.sessions.get('s1').deltas.length, MAX_DELTAS_PER_SESSION)
-  // 每一次替换都是「进一篇、出一篇」
   assert.equal(usage.stats.churn.appeared, changes)
   assert.equal(usage.stats.churn.disappeared, changes)
 })
@@ -275,7 +246,6 @@ test('降级：store / 会话 / 事件给错，一律返回空结果，不抛', 
   assert.equal(usageFor(store, 'nope'), null)
   assert.equal(activateAudit(null, 's1'), false)
   assert.equal(activateAudit(store, ''), false)
-  // 坏事件不会把整批作废
   const bad = [null, { type: 'tool/call' }, { type: 'tool/call', seq: 1, data: { name: 'read', callId: 'c', arguments: 'not json' } }]
   assert.equal(ingestEvents(store, 's1', bad).ok, true)
 })

@@ -1,16 +1,3 @@
-/**
- * Knit v0.15 · **read evidence adapter 与路径归一化的单元测试**
- *
- * 被测对象是 `src/host/feedback.js` 里**最靠近真实世界**的那一层：
- * 会话事件 → 「Agent 真的读了哪一篇」。这一层的错法只有两种，两种都很贵：
- *   - **多记**（把 `grep` 命中、失败的读取、别人的路径算成读）→ Usage 变成假证据；
- *   - **少记**（把真实的读漏掉）→ Usage 永远说「没读」。
- *
- * 事件形状全部照抄 2026-09-30 实测的真实会话文件
- * （`~/.dsh/sessions/…/session.v4.jsonl.zstd`）：
- *   `tool/call`   `data = {turn, step, callId, name, arguments}`（`arguments` 是 **JSON 字符串**）
- *   `tool/result` `data = {turn, step, message}`，`message = {toolCallId, source:{callId}, isError, …}`
- */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -21,19 +8,16 @@ import {
 
 const ROOT = '/w'
 
-/** 造一个事件。 */
 function ev(seq, type, data, time = seq * 1000) {
   return { type, seq, time, data }
 }
 
-/** 造一个 `tool/call`。 */
 function call(seq, callId, name, args) {
   return ev(seq, 'tool/call', {
     turn: 1, step: 1, callId, name, arguments: JSON.stringify(args),
   })
 }
 
-/** 造一个 `tool/result`。 */
 function result(seq, callId, { isError = false } = {}) {
   return ev(seq, 'tool/result', {
     turn: 1,
@@ -54,7 +38,6 @@ test('路径：绝对路径落在工作区里就转成相对路径，落在外�
   assert.equal(normalizeRel(ROOT, 'a/b.md'), 'a/b.md')
   assert.equal(normalizeRel(ROOT, './a/b.md'), 'a/b.md')
   assert.equal(normalizeRel(ROOT, 'a//b.md'), 'a/b.md')
-  // 工作区之外 —— 一个字都不能留
   assert.equal(normalizeRel(ROOT, '/other/x.md'), '')
   assert.equal(normalizeRel(ROOT, '/w/../x.md'), '')
   assert.equal(normalizeRel(ROOT, '../x.md'), '')
@@ -151,7 +134,6 @@ test('证据：还没返回的调用挂在 pending 里，跨轮次才配上对',
   assert.deepEqual(first.reads, [])
   assert.equal(first.pending.size, 1)
 
-  // 第二轮：结果到了，游标推进到 1，pending 从上一次带过来
   const second = normalizeReadEvidence([
     result(2, 'c1'),
   ], { root: ROOT, fromSeq: first.cursor, pending: first.pending })
@@ -205,7 +187,6 @@ test('快照：三层被压成 rel / 层 / 层内名次，签名只由内容决�
   assert.equal(snap.seq, 7)
   assert.equal(snap.at, 1234)
   assert.equal(snap.total, 50)
-  // 同样的内容 ⇒ 同样的签名；任务换了 ⇒ 签名就变
   assert.equal(snapshotOf(pack, { seq: 99 }).sig, snap.sig)
   assert.notEqual(snapshotOf({ ...pack, task: '别的任务' }).sig, snap.sig)
 })
@@ -223,7 +204,6 @@ test('差异：进来的 / 出去的 / 换层的 / 任务变了的分别报清�
   const diff = diffContext(before, after)
   assert.deepEqual(diff.appeared, [{ rel: 'e.md', tier: 'supporting', rank: 2 }])
   assert.deepEqual(diff.disappeared, [{ rel: 'c.md', tier: 'related', rank: 1 }])
-  // 顺序是「按新快照的层内顺序」，确定性由 Map 插入顺序保证
   assert.deepEqual(diff.moved.map((m) => [m.rel, m.from.tier, m.to.tier]), [
     ['b.md', 'supporting', 'primary'],
     ['a.md', 'primary', 'supporting'],

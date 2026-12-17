@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * 重放评审文档 §5 那 5 个案例的 Context Pack 输出。
  *
@@ -27,10 +26,8 @@ import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-// `knit/tools/` → 工作区根是再上两级（`08_Knit`）
 const DEFAULT_ROOT = resolve(HERE, '..', '..')
 
-/** 评审文档 §5 的 5 个案例，查询原文照抄，不要改写 —— 否则输出不可比对。 */
 const CASES = [
   ['案例 1', 'BM25 为什么比关键词计数好？'],
   ['案例 2', 'npm 包为什么测试在 clone 后失败？'],
@@ -53,7 +50,6 @@ for (let i = 0; i < argv.length; i += 1) {
 
 const root = rootArg ? resolve(rootArg) : DEFAULT_ROOT
 
-/** 给了 `--query` 就只跑它给的那些，否则跑内置的 5 个案例。 */
 const CASES_RUN = queries.length > 0
   ? queries.map((q, i) => [`--query ${i + 1}`, q])
   : CASES
@@ -63,13 +59,6 @@ const { scan, readDocument, buildContextFor } = await import('../src/host/index.
 
 const definition = knitDocsDefinition(scan, readDocument, buildContextFor)
 
-/**
- * 理由码 → 评审文档用的中文说法。
- *
- * 与 `tool.js` 里那个模块私有的 `whyText()` **不是一回事**：那个是**模型**看的英文
- * （`matched in the summary (…)`），这里是**给人读的文档**用的中文。
- * 用词与面板词典保持一致（`client.js` 的 `why.titleMatch` 等）。
- */
 const WHY_CN = {
   direct: '直接主题命中',
   titleMatch: '标题命中',
@@ -80,7 +69,6 @@ const WHY_CN = {
   related: '与当前任务相关',
 }
 
-/** 一条理由 → `正文命中（bm25, 关键词）`。词表优先用 `terms`，退回 `term`。 */
 function whyCompact(reason) {
   if (!reason || typeof reason !== 'object') return ''
   const head = WHY_CN[reason.code] || reason.code || ''
@@ -90,7 +78,6 @@ function whyCompact(reason) {
   return terms.length > 0 ? `${head}（${terms.join('、')}）` : head
 }
 
-/** 紧凑格式：评审文档 §5 的案例块。左列对齐到本案例最长的那条 `rel`。 */
 function compact(label, query, value) {
   const tiers = [['primary', 'Primary'], ['supporting', 'Supporting'], ['related', 'Related']]
   const rows = []
@@ -115,14 +102,6 @@ function compact(label, query, value) {
   ].join('\n')
 }
 
-/**
- * 「是不是 top-N 换名字」的实测量。
- *
- * 判据来自 PRD §18：如果分层只是把**平铺相关度前 6 名**改三个名字，
- * 那么 `promoted` 必须恒为 0。`demoted` 是被挤下去的。
- * 平铺名次取 `scan()` 的 `ranked`（**全量、未切片**）：工具内部也是拿它做分层的，
- * 所以两边比的是同一个名次表。
- */
 function compareToFlat(value, ranked) {
   const flat6 = ranked.slice(0, 6).map((d) => String(d.rel))
   const top2 = [...(value.primary || []), ...(value.supporting || [])]
@@ -137,16 +116,12 @@ function compareToFlat(value, ranked) {
 }
 
 
-// 假会话：`cwd` 决定工作区根，`snapshotEvents` 给空对话。
-// 传 `query` 时宿主不读对话，所以这个假会话不会污染结果。
 const session = { header: { cwd: root, id: 'replay-cases' }, snapshotEvents: () => [] }
 
 console.log(`工作区根：${root}\n`)
 
 for (const [label, query] of CASES_RUN) {
   const value = await definition.execute({ query }, { agent: { session } })
-  // 平铺名次：单独跑一次 `scan()` 拿全量 `ranked`（工具内部也是拿它分层的）。
-  // 这是**第二次** collect —— 只为文档工具服务，50 篇的成本可忽略。
   const flat = await scan(root, 60, { session, sessionId: 'replay-cases', sort: 'relevance', query })
   const cmp = compareToFlat(value, Array.isArray(flat.ranked) ? flat.ranked : [])
   if (full) {

@@ -37,7 +37,6 @@ import { scan, changesPayload, resetScanMemo, resetGitReaderCache } from '../src
 import { resetRelationCache } from '../src/host/relations.js'
 import { createGitReader } from '../src/host/git.js'
 
-/** 读预判文件：空格 / 换行 / 逗号都当分隔符；`#` 开头的行是注释。 */
 function readGuess(path) {
   if (!path || !existsSync(path)) return null
   const text = readFileSync(path, 'utf8')
@@ -55,23 +54,11 @@ function readGuess(path) {
   return out
 }
 
-/**
- * 跑一次前向对账。
- *
- * @param {{repo: string, guessPath: string, only?: string[]}} options
- *   `only` = **只看这几个改动**（其余未提交改动一律忽略）。存在的理由很实在：
- *   工作区里常常还压着别的未提交工作（本仓库现在就压着 21 个），
- *   不隔离的话「你这一处改动」会被淹掉，对账根本读不出来。
- * @returns {Promise<object>} 对账结果（可 JSON 化）
- */
 export async function forwardCheck({ repo, guessPath, only = [] }) {
   const root = resolve(repo || '.')
-  // ⚠️ 两个缓存都要清：面板可能刚轮询过（8 秒同窗），不清就会拿到**上一次**的变更集，
-  // 而这里量的是「我刚刚改完的这一刻」。
   resetGitReaderCache(); resetScanMemo(); resetRelationCache()
   const session = { header: { cwd: root, id: 'forward-check' }, snapshotEvents: () => [] }
   const payload = await scan(root, 40, { session, sessionId: 'forward-check-1', sort: 'relevance', kind: 'context' })
-  // 变更集自己读一次（这样能拿到**完整**的 200 条上限，而不是下发的 30 条），再按 `--only` 收窄。
   const fullSet = await createGitReader({ now: () => Date.now() }).read(root)
   const onlySet = new Set((only || []).map((x) => String(x).replace(/^\.\//, '')))
   const changeSet = onlySet.size > 0
@@ -90,8 +77,6 @@ export async function forwardCheck({ repo, guessPath, only = [] }) {
     firstLine: (l.evidence.find((e) => Number.isInteger(e.line)) || {}).line ?? null,
   }))
   const targetSet = new Set(targets.map((t) => t.target))
-  // ⚠️ 预判里若写了「我正在改的文件」，它**必然**不会出现在结果里（Knit 结构上排除变更文件）。
-  // 不摘出去的话，它会被算成「Knit 没提」—— 那是拿一个它明确不回答的问题去扣它的分。
   const changedSet = new Set(result.git.files.map((f) => f.rel))
   const guessAll = guessRaw || []
   const guessSelf = guessAll.filter((rel) => changedSet.has(rel))
@@ -106,17 +91,14 @@ export async function forwardCheck({ repo, guessPath, only = [] }) {
     git: { available: result.git.available, reason: result.git.reason, filesTotal: result.git.filesTotal, files: result.git.files.map((f) => ({ rel: f.rel, kinds: f.kinds })) },
     guessProvided: guessRaw !== null,
     guess,
-    // 预判里「本身就是变更文件」的那些：**不计入对账**（打印出来只是提醒你下次别写它们）
     guessSelf,
     links: targets,
-    // 两个数（外加一个「你我都想到」）—— 实验要的就是它们
     agreed: targets.filter((t) => guessSet.has(t.target)).map((t) => t.target),
     knitExtra: targets.filter((t) => !guessSet.has(t.target)),
     guessNotMentioned: guess.filter((rel) => !targetSet.has(rel)),
   }
 }
 
-/** 人看的报表。最后那一段是**给你贴回给我**的。 */
 export function formatForwardReport(r) {
   const L = []
   const pad = (s, n) => String(s).padEnd(n)
@@ -172,7 +154,6 @@ export function formatForwardReport(r) {
   return L.join('\n')
 }
 
-/* ── CLI ───────────────────────────────────────────────── */
 const invokedDirectly = process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop())
 if (invokedDirectly) {
   const argOf = (name, fallback) => {
@@ -182,7 +163,6 @@ if (invokedDirectly) {
   const repo = argOf('repo', '.')
   const guessPath = argOf('guess', '/tmp/我的预判.txt')
   const json = argOf('json', '')
-  // `--only a.md --only b.md` 或 `--only "a.md b.md"` 都收
   const only = []
   for (let i = 0; i < process.argv.length; i++) {
     if (process.argv[i] !== '--only' || !process.argv[i + 1]) continue

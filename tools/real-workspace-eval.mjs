@@ -49,35 +49,17 @@ const JSON_ONLY = process.argv.includes('--json')
 const VERIFY_ONLY = process.argv.includes('--verify')
 const root = resolve(argOf('--root', DEFAULT_ROOT))
 
-/**
- * 🔴 **评测自己的产物必须从语料里排除掉**，否则这份量尺是自我实现的：
- * `real-workspace-corpus.mjs` 里逐字写着 24 条查询与它们的依据短语，
- * 放在工作区里就是一个「每一条查询都能命中它」的磁铁（首跑实测：它出现在几乎每一个包里，
- * 把标注答案挤到第 7–9 位）。它不是被评测的项目文件，它**是评测本身**。
- * 评测报告同理（它会把查询逐条抄一遍）。
- *
- * ⚠️ 这里用的是 `scan()` 公开支持的 `excluded`（v0.21 控制层同一条路：**排除先于检索**）——
- * 不是「跑完再把它们筛掉」。A5 会反过来证明它们真的没进任何一层。
- */
 const EVAL_ARTIFACTS = [
   'knit/tools/real-workspace-eval.mjs',
   'knit/tools/real-workspace-corpus.mjs',
   'knit/tools/semantic-request-audit.mjs',
   'knit/docs/evaluations/hybrid-retrieval.md',
-  // v0.25 新增的**评测产物**照旧排除（规格文档不算产物，`knit/docs/git-aware-context.md`
-  // 就**不**在这里 —— 它是产品规格，理应留在语料里）。
   'knit/docs/evaluations/git-change-value.md',
   'knit/tools/changes-value-eval.mjs',
   'knit/tools/changes-forward-check.mjs',
 ]
-// ⚠️ 即便如此，基线那批数字（corpusDocs 182 / R@5 0.479）**今天也复现不了**，而且不该去凑：
-// v0.25 的实现自己在工作区里长出了 4 个**源码/测试**文件（`src/host/git.js`、`src/host/changes.js`、
-// `test/git-changes.test.mjs`、`test/http-harness.mjs`）—— 它们是**被测产品**，不是评测产物，
-// 把它们排除掉才是伪造语料。所以那个 182 是「v0.25 之前的工作区」的快照，
-// 与本轮之后的任何重跑都**不可直接比较**（见 `docs/evaluations/git-change-value.md` §五）。
 const EXCLUDED = new Set(process.argv.includes('--no-exclude') ? [] : EVAL_ARTIFACTS)
 
-/* ── 会话替身：走「面板那条路」（`task` = 用户原话）───────── */
 
 const fakeSession = (text, cwd) => ({
   header: { cwd, id: 'sess-real-eval' },
@@ -88,26 +70,18 @@ const fakeSession = (text, cwd) => ({
   }],
 })
 
-/** 计数 fetch（只用来数 H2 的探测次数；它打的端口本来就是关着的）。 */
 const countingFetch = (inner) => {
   const fn = async (url, init) => { fn.count += 1; return inner(url, init) }
   fn.count = 0
   return fn
 }
 
-/* ── 指标（都按**包内顺序**算；K=5，另附 @10）───────────── */
 
-/**
- * 「命中率」在这里的定义要写死，否则每个人心里的数都不一样：
- * **至少有一条标注答案落进前 K 条的查询占比**（success@K）。
- * 与 Recall@K 的分工：Recall 看「答案找全了多少」，命中率看「多少条查询至少没全空」。
- */
 const hitRateAt = (rows, k) => {
   const withHits = rows.filter((r) => r.pack.slice(0, k).some((rel) => r.expected.includes(rel)))
   return rows.length ? withHits.length / rows.length : 0
 }
 
-/** 干扰项命中率：前 K 条里出现了**标注的负样例**的查询占比。 */
 const distractorRateAt = (rows, k) => {
   const hit = rows.filter((r) => r.pack.slice(0, k).some((rel) => (r.distractors || []).includes(rel)))
   return rows.length ? hit.length / rows.length : 0
@@ -129,7 +103,6 @@ const summarizeRows = (rows) => {
   }
 }
 
-/* ── 跑一条路径 ─────────────────────────────────────── */
 
 async function runPath({ retrieval, engine, label, counter }) {
   if (engine) setSemanticEngine(engine)
@@ -162,10 +135,6 @@ async function runPath({ retrieval, engine, label, counter }) {
       tier: q.expected.map((rel) => `${rel}=${tierOfRel(rel) || '缺'}`).join(' '),
       publicPayload: publicScanPayload(payload),
       semantic: {
-        // ⚠️ 2026-10-13 修：原来这里只手挑 5 个字段，**漏了 `requested` 与 `provider`** ——
-        // 于是逐条诊断打出来是 `requested=undefined`（那是取字段的锅，不是宿主没给：
-        // `publicSemantic()` 两个字段都下发）。诊断要能回答「用户要的是 hybrid 吗 / 用的哪个 provider」，
-        // 这两个字段都得带上。**这是提取，不是新请求**。
         requested: (payload.semantic || {}).requested,
         mode: (payload.semantic || {}).mode,
         reason: (payload.semantic || {}).reason,
@@ -174,9 +143,7 @@ async function runPath({ retrieval, engine, label, counter }) {
         available: (payload.semantic || {}).available,
         provider: (payload.semantic || {}).provider,
       },
-      // 语义通道**够得着**的对象：词法一条都没命中（`raw === 0`）的候选 —— 这就是头寸。
       zeroHit: (payload.ranked || []).filter((d) => (Number(d.raw) || 0) === 0).map((d) => d.rel),
-      // 每篇能不能给语义通道「喂得上话」（title + summary 拼得出非空文本）。
       embedTexts: new Map((payload.allDocs || []).map((d) => {
         const t = `${d.title || ''}\n${d.summary || ''}`.trim()
         return [d.rel, t.slice(0, 2000)]
@@ -187,9 +154,7 @@ async function runPath({ retrieval, engine, label, counter }) {
   return { rows, wallMs: Date.now() - started, calls: counter ? counter.count : 0 }
 }
 
-/* ── 标注核对（--verify / 每轮都跑）────────────────────── */
 
-/** 扫描一次拿全量语料的 rel 集合（按时间序，不抽关键词 ⇒ 最省的那条路）。 */
 const corpus = await scan(root, 500, {
   session: fakeSession('x', root), sessionId: 'real-corpus', sort: 'time', kind: 'context',
   excluded: EXCLUDED,
@@ -212,18 +177,14 @@ for (const q of QUERIES) {
   }
 }
 
-/* ── 四条对照路径 ───────────────────────────────────── */
 
-// L：纯词法（不装引擎 ⇒ 应当**一次 provider 调用都不发**）
 const L = await runPath({ retrieval: 'lexical', engine: null, label: 'L' })
 
-// H2：要了 hybrid，但 provider 探测必然失败（打一个关着的回环端口）
 const deadFetch = countingFetch(fetch)
 const deadEngine = createSemanticEngine({ store: null, fetchImpl: deadFetch, probeTimeoutMs: 300 })
 await deadEngine.configure({ kind: 'ollama', base: 'http://127.0.0.1:9', model: 'dead' })
 const H2 = await runPath({ retrieval: 'hybrid', engine: deadEngine, label: 'H2', counter: deadFetch })
 
-// H1：真 provider —— 探测不到就如实 skip（**不许**拿替身数字冒充）
 const provider = (() => {
   const raw = process.env.KNIT_EVAL_PROVIDER
   if (raw) { try { const p = JSON.parse(raw); if (p && p.kind && p.base && p.model) return p } catch { /* 落回默认 */ } }
@@ -254,7 +215,6 @@ if (reachable) {
   })
 }
 
-/* ── 头寸：词法没找到的标注答案（**不是收益**）────────── */
 
 const headroom = []
 for (const l of L.rows) {
@@ -266,19 +226,12 @@ for (const l of L.rows) {
     query: l.query,
     case: l.case,
     missed,
-    // 这些文件是「词法一条都没命中」的那批吗？（语义通道只在这些条上有活干）
     missedZeroHit: missed.map((rel) => l.zeroHit.includes(rel)),
-    // 语义通道够得着吗：title + summary 拼得出非空文本
     missedHasEmbedText: missed.map((rel) => Boolean(l.embedTexts.get(rel))),
     foundByHybrid: l2 ? missed.filter((rel) => l2.pack.includes(rel)) : null,
   })
 }
 
-/* ── 逐条语义诊断（每条查询 × 每条路径）────────────────
- * `runPath()` 已经为每一行存下了 `semantic`（requested/mode/available/reason/candidates），
- * 但报告里原来**只打印 L 行** ⇒ 「这一轮到底有没有真的进 provider」在逐条层面看不出来。
- * 下面这层是**纯提取**：不改任何检索行为、不发任何额外请求。
- */
 const tallyOf = (rows) => {
   const t = {}
   for (const r of rows) {
@@ -295,7 +248,6 @@ const semanticDiagnostics = L.rows.map((l) => ({
   H1: H1 ? ((H1.rows.find((r) => r.id === l.id) || {}).semantic || null) : null,
 }))
 
-/* ── 断言 ───────────────────────────────────────────── */
 
 const checks = []
 const check = (id, title, ok, detail) => checks.push({ id, title, ok: !!ok, detail: detail || '' })
@@ -328,7 +280,6 @@ check('A4', 'L 与 H2 的包长逐条相同（回退不改变包的大小）',
   L.rows.every((l) => (H2.rows.find((r) => r.id === l.id) || {}).pack?.length === l.pack.length),
   '逐条比过')
 
-// A5：评测自己的产物不许出现在任何一层 —— 否则量尺是自我实现的（见 `EVAL_ARTIFACTS` 的注释）。
 const leakedArtifacts = [...new Set(L.rows.flatMap((l) => l.pack).filter((rel) => EXCLUDED.has(rel)))]
 check('A5', '评测产物（语料 / 量尺 / 报告）没有进任何一层',
   EXCLUDED.size > 0 && leakedArtifacts.length === 0,
@@ -342,7 +293,6 @@ const headroomNote = headroom.length === 0
   ? '这份语料上词法把所有标注答案都找回来了 —— 语义通道没有头寸'
   : `${headroom.length} 条查询有 ${headroom.reduce((n, h) => n + h.missed.length, 0)} 个标注答案没被词法找回（待验证的机会，**不是**收益）`
 
-/* ── 报告 ───────────────────────────────────────────── */
 
 const version = JSON.parse(await readFile(join(HERE, '..', 'package.json'), 'utf8')).version
 const gitHead = (() => { try { return execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: HERE, encoding: 'utf8' }).trim() } catch { return null } })()
@@ -451,7 +401,6 @@ if (!JSON_ONLY) {
     + (H1 ? 'H1 这一轮的数字是小样本真 provider 结果，仍不构成基准。' : 'H1 没跑（本机没有 provider）。'))
 }
 
-/* ── JSON（回归对比直接用这一行）────────────────────── */
 
 const json = {
   tool: 'real-workspace-eval',
@@ -496,12 +445,6 @@ const json = {
     missedZeroHit: headroom.reduce((n, h) => n + h.missedZeroHit.filter(Boolean).length, 0),
     detail: headroom.map((h) => ({ id: h.id, query: h.query, case: h.case, missed: h.missed, foundByHybrid: h.foundByHybrid })),
   },
-  /**
-   * 逐条 + 逐路径的**语义诊断**：这一轮到底走了哪条路。
-   * `perPath` 是模式/原因的去重计数，`perQuery` 是每条的原始字段，
-   * `providerStatus` 是三条路径跑完后引擎自己的 `status()`（不发新请求，读的是探测缓存）。
-   * 「请求真的进了 provider」的判据 = `perPath.H1` 里出现 `mode=hybrid` 且 `providerCalls > 0`。
-   */
   diagnostics: {
     perPath: {
       L: tallyOf(L.rows),
@@ -517,13 +460,11 @@ const json = {
   },
   checks,
   passed: checks.every((c) => c.ok),
-  // 这两行是**结论**，别读成修辞。
   mechanismEvidence: 'measured (lexical baseline on the real workspace + fallback identity)',
   valueEvidence: H1 ? `measured on ${QUERIES.length} queries with ${provider.model} (small sample, not a benchmark)` : 'pending (no provider)',
 }
 console.log(`\nJSON ${JSON.stringify(json)}`)
 
-// `--verify` 只核对标注；其余情况按断言结果给退出码。
 process.exitCode = VERIFY_ONLY
   ? (labelProblems.length === 0 ? 0 : 1)
   : (checks.every((c) => c.ok) ? 0 : 1)

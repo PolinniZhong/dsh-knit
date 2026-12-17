@@ -33,23 +33,10 @@ import { CORPUS_VERSION, DOCS, QUERIES, FAKE_PROVIDER, corpusFiles, createFakeFe
 import {
   WARMUP_PASSES, recallAt, mrr, unrelatedRateAt, packRels, tierOf,
   runPath, countingFetch, probeProvider, providerFromEnv,
-  // ⚠️ 少了这两个就会在打印指标那一行 `ReferenceError`（2026-10-12 抓到过）。
   summarize, table,
 } from '../test/retrieval-eval.mjs'
 
-/* ── H2 的引擎构造（唯一路径；`--selftest` 反过来钉住它）────────── */
 
-/**
- * H2 的引擎：**故意**指向一个关着的回环端口 + 真 `fetch` ⇒ 探测必然失败（这就是要验的回退路径）。
- *
- * ⚠️ **2026-10-13 修**：原来引擎拿到的是**裸 `fetch`**，而计数器包的是另一个函数
- * （`const deadFetch = countingFetch(fetch)` 建在引擎**之后**），于是 H2 一行的
- * `provider 调用` 恒为 **0 —— 一个假的 0**。这里把「**先**建计数 fetch、**再**交给引擎」
- * 固定成唯一的构造路径，`--selftest` 的 S2 会在顺序被改回去时当场红。
- *
- * @param {number} [port] - 关着的回环端口（默认 9）
- * @returns {Promise<{engine: object, counter: Function}>} 引擎与它的计数 fetch
- */
 export async function makeDeadEngine(port = 9) {
   const counter = countingFetch(fetch)
   const engine = createSemanticEngine({ store: null, fetchImpl: counter, probeTimeoutMs: 300 })
@@ -57,33 +44,18 @@ export async function makeDeadEngine(port = 9) {
   return { engine, counter }
 }
 
-/**
- * **针对性自测**：只测「评测工具自己算得对不对」，不测产品行为。
- *
- * 为什么放在 `tools/` 而不是 `test/`：`tools/` **不随 npm 包发布**，
- * 而 `test/` 会 —— 一个 `import '../tools/…'` 的用例会让净室闸门在解包目录里
- * `ERR_MODULE_NOT_FOUND`（这正是 v0.20.0 的 638/1 那次翻车）。所以能在 `test/` 里跑的
- * 只有产品代码；**评测工具的自测必须住 `tools/`**。
- *
- * 跑法：`node tools/hybrid-retrieval-eval.mjs --selftest`（退出码非 0 = 有断言不成立）
- *
- * @returns {Promise<boolean>} 是否全部通过
- */
 export async function runSelfTest() {
   const results = []
   const check = (id, title, ok, detail) => {
     results.push({ id, title, ok: !!ok, detail: detail || '' })
   }
 
-  // S1：计数 fetch 每次调用 +1（这是「provider 调用次数」这个数字的地基）
   {
     const stub = countingFetch(async () => ({ status: 200, json: async () => ({}) }))
     await stub('a'); await stub('b'); await stub('c')
     check('S1', 'countingFetch 每次调用 +1', stub.count === 3, `实测 count = ${stub.count}（期望 3）`)
   }
 
-  // S2：**回归守卫** —— 引擎必须拿着那个计数 fetch。
-  //     修复前（引擎拿裸 fetch）这里恒为 0，H2 一行的 provider 调用数因此是假的 0。
   {
     const { engine, counter } = await makeDeadEngine()
     const before = counter.count
@@ -105,7 +77,6 @@ export async function runSelfTest() {
   return failed.length === 0
 }
 
-/* ── 主流程 ─────────────────────────────────────────── */
 
 export async function main() {
   const root = makeWorkspace(corpusFiles())
@@ -113,16 +84,13 @@ export async function main() {
   console.log(`语料：${DOCS.length} 篇 / ${QUERIES.length} 条查询；冷启动 ${WARMUP_PASSES} 轮铺满向量缓存`
     + `（每轮最多嵌 ${SEM_EMBED_PER_PASS} 篇）`)
 
-  // ── L：词法基线
   const L = await runPath({ root, retrieval: 'lexical', engine: null, label: 'L' })
 
-  // ── H0：混合 + 确定性替身（调用次数数在 fetch 上）
   const fakeFetch = countingFetch(createFakeFetch())
   const fakeEngine = createSemanticEngine({ store: null, fetchImpl: fakeFetch })
   await fakeEngine.configure(FAKE_PROVIDER)
   const H0 = await runPath({ root, retrieval: 'hybrid', engine: fakeEngine, label: 'H0', counter: fakeFetch })
 
-  // L 与 H0 对比：谁被语义补回来了
   const h0ById = new Map(H0.rows.map((r) => [r.id, r]))
   for (const row of L.rows) {
     const h = h0ById.get(row.id)
@@ -131,11 +99,9 @@ export async function main() {
     h.appended = h.rels.filter((rel) => !base.has(rel))
   }
 
-  // ── H2：混合 + provider 探测失败（真 fetch 打一个关着的端口）
   const { engine: deadEngine, counter: deadFetch } = await makeDeadEngine()
   const H2 = await runPath({ root, retrieval: 'hybrid', engine: deadEngine, label: 'H2', counter: deadFetch })
 
-  // ── H1：混合 + 真 provider（探测不到就如实 skip）
   const provider = providerFromEnv()
   const reachable = await probeProvider(provider)
   let H1 = null
@@ -146,7 +112,6 @@ export async function main() {
     H1 = await runPath({ root, retrieval: 'hybrid', engine: realEngine, label: 'H1', counter: realFetch })
   }
 
-  /* ── 报告：先指标，后逐条 diff ─────────────────────── */
   const rowsL = L.rows
   const rowsH0 = H0.rows
   const summaryRows = [
@@ -195,7 +160,6 @@ export async function main() {
       + `；候选 ${h.semantic.candidates} 条（${h.semantic.mode}${h.semantic.reason ? '/' + h.semantic.reason : ''}）`)
   }
 
-  /* ── 一行 JSON（以后回归对比直接用这行）─────────────── */
   const json = {
     corpusVersion: CORPUS_VERSION,
     docs: DOCS.length,
@@ -204,15 +168,11 @@ export async function main() {
     paths: {
       L: { metrics: summarize(rowsL), wallMs: L.wallMs, providerCalls: 0 },
       H0: { metrics: summarize(rowsH0), wallMs: H0.wallMs, providerCalls: H0.calls, rescued, falsePositives },
-      // ⚠️ 2026-10-13：原来这一行**没有 `providerCalls`** —— 于是修好计数器之后，
-      // 「H2 到底打了几次」在 JSON 里仍然看不到（只有打印出来的表里有）。
-      // 与 `real-workspace-eval.mjs` 对齐：每条路径都带这一格。
       H2: { metrics: summarize(H2.rows), wallMs: H2.wallMs, providerCalls: H2.calls, identicalToL: h2same },
       H1: H1
         ? { metrics: summarize(H1.rows), wallMs: H1.wallMs, providerCalls: H1.calls, provider: { kind: provider.kind, model: provider.model } }
         : null,
     },
-    // ⚠️ 这两行是**结论**，别把它读成修辞。
     mechanismEvidence: 'measured (H0, deterministic stand-in provider)',
     valueEvidence: H1 ? `measured on ${QUERIES.length} queries with ${provider.model} (small sample, not a benchmark)` : 'pending (no provider)',
   }
@@ -225,7 +185,6 @@ export async function main() {
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href
-// `--selftest` 只测「评测工具自己算得对不对」，不跑语料。
 if (isMain && process.argv.includes('--selftest')) {
   const ok = await runSelfTest()
   process.exitCode = ok ? 0 : 1

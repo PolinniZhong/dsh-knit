@@ -32,7 +32,6 @@
 
 export const CORPUS_VERSION = 1
 
-/** 语料版本对应的仓库状态（写语料时实测，供以后对照）。 */
 export const CORPUS_BASELINE = {
   measuredAt: '2026-10-13',
   pluginVersion: '0.23.1',
@@ -40,16 +39,7 @@ export const CORPUS_BASELINE = {
   note: '工作区 = 打包机上的 08_Knit；扫描结果 182 篇（md 96 / 代码 86）',
 }
 
-/**
- * 查询样例。
- *
- * `case` 三类（需求 §三要的三类都必须出现）：
- *   · `exact`    —— 精确关键词查询（字面就在目标文件里）
- *   · `synonym`  —— 同义表达 / 概念查询（问法与目标文件里的用词不一致）
- *   · `negative` —— 容易误匹配的负样例（有很强的干扰项，答错会掉分）
- */
 export const QUERIES = [
-  /* ── 精确关键词 ───────────────────────────────────── */
   {
     id: 'exact-bm25-weights',
     case: 'exact',
@@ -114,7 +104,6 @@ export const QUERIES = [
     note: '两份 AGENTS.md 都写了预算数字 —— 但「闸门在哪」的答案是这个脚本。',
   },
 
-  /* ── 同义表达 / 概念查询 ──────────────────────────── */
   {
     id: 'syn-layers',
     case: 'synonym',
@@ -236,7 +225,6 @@ export const QUERIES = [
     note: '「只有一段有颜色」= 命中段窗口。规则写在纪律层，常量写在客户端。',
   },
 
-  /* ── 负样例（强干扰项在场）─────────────────────────── */
   {
     id: 'neg-four-paths',
     case: 'negative',
@@ -295,7 +283,6 @@ export const QUERIES = [
   },
 ]
 
-/** 去重后的全部候选 rel（`--verify` 用它检查标签拼写）。 */
 export function allLabeledRels() {
   const out = new Set()
   for (const q of QUERIES) {

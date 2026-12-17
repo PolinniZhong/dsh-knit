@@ -1,13 +1,3 @@
-/**
- * Knit · **上下文控制层**（v0.21）的测试
- *
- * 靶心是**「用户的话比排序算法更硬」这句话到底有没有落地**，分两步分别证伪：
- *   · 排除在**检索之前** —— 被排掉的文件不进候选集，连 `matched` 都不算它；
- *   · 固定在**装配之后** —— 被固定的条目从三层**移出**，三层本身一字不动。
- *
- * 还有一件事必须测：拿不到存储时**功能照常、只是说出来**（D8 的降级路径），
- * 因为那条路径在真机上永远不会被「正常使用」走到，只有测试能一直守着它。
- */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -21,13 +11,11 @@ import { makeWorkspace } from './fixture.mjs'
 
 const rel = (item) => item.rel
 
-/* ── 1 · 状态机：确定性、幂等、互斥 ─────────────────────── */
 
 test('normalizeControl：畸形输入一律当空状态处理，不抛', () => {
   for (const bad of [null, undefined, 0, 'x', [], { pinned: 'no' }, { pinned: [null, 3, {}] }]) {
     assert.deepEqual(normalizeControl(bad), emptyControl())
   }
-  // 缺 `at` 的记录保留（时间戳不是身份），但不合法的 `rel` 直接丢
   assert.deepEqual(normalizeControl({ pinned: [{ rel: 'a.md' }, { rel: '' }] }), {
     pinned: [{ rel: 'a.md', at: 0 }], excluded: [],
   })
@@ -68,7 +56,6 @@ test('applyAction：未知动作 / 非法 rel 一律不动状态，也不抛', (
     assert.equal(out.changed, false)
     assert.deepEqual(out.control, base)
   }
-  // 两个方向都能取消：unpin 拿掉固定，restore 拿掉排除
   assert.equal(applyAction(base, 'unpin', 'a.md').changed, true)
   assert.deepEqual(applyAction(base, 'unpin', 'a.md').control.pinned, [])
 })
@@ -88,9 +75,7 @@ test('excludedSet / pinnedRels：集合与顺序两个视图', () => {
   assert.deepEqual([...excludedSet(null)], [])
 })
 
-/* ── 2 · 固定覆盖：只从本包现成的行里取 ─────────────────── */
 
-/** 造一个最小 pack（形状与 `buildContext()` 的产物一致）。 */
 const fakePack = () => ({
   primary: [{ rel: 'p.md', title: 'P', reason: {}, provenance: 'retrieval' }],
   supporting: [{ rel: 's.md', title: 'S', reason: {}, provenance: 'retrieval' }],
@@ -130,7 +115,6 @@ test('applyPinOverride：没有固定项时原样返回**同一个对象**（零
   assert.equal(applyPinOverride(pack, null), pack)
 })
 
-/* ── 3 · 端到端：排除在检索之前、固定在装配之后 ─────────── */
 
 test('端到端：排除在检索之前 —— 被排掉的那篇不进候选集，也不计入 matched', async () => {
   const root = makeWorkspace()
@@ -175,7 +159,6 @@ test('端到端：固定在装配之后 —— 三层成员与顺序逐字不变
   })
   assert.deepEqual(pinnedPack.pinned.map(rel), [target.rel])
   assert.equal(pinnedPack.pinned[0].provenance, 'manual')
-  /** 把某一篇从「那三个数组」里全部抽掉，剩下的序列必须逐字相同。 */
   const strip = (pack) => ['primary', 'supporting', 'related']
     .map((tier) => pack[tier].map(rel).filter((r) => r !== target.rel))
   assert.deepEqual(strip(pinnedPack), strip(plain), '被固定的只是移出，不许重排别人')
@@ -184,14 +167,7 @@ test('端到端：固定在装配之后 —— 三层成员与顺序逐字不变
   assert.deepEqual(all(pinnedPack), all(plain), '其余每一条的数据也该逐字相同')
 })
 
-/* ── 4 · 持久化与降级（D8）─────────────────────────────── */
 
-/**
- * 一个最小的假 `kv` 后端：形状与 `dsh-storage` 的 JSON 后端一致
- * （`open(descriptor)` → `loadAll / putRecord / deleteRecord`），
- * **介质单独放在 `medium` 里** —— 于是「重启」就是「拿同一份介质、造一个新的后端」，
- * 而 `duplicate-mount`（同名 unit 在**同一个**后端里开两次）也能如实复现。
- */
 function fakeMedium() {
   return { tables: {} }
 }
@@ -236,9 +212,7 @@ test('持久化：写进去的状态能被「重启后」的新 registry 读回�
   await first.act('/w', 'exclude', 'b.md', 12)
   await first.flush()
 
-  // 「重启」= 同一份介质 + 一个全新的后端与 registry
   const second = createControlRegistry({ backend: fakeBackend(medium) })
-  // 首访是**异步**装载（同步读先给空状态，装载完再补上）—— 这正是设计：不阻塞面板。
   second.controlOf('/w')
   await second.flush()
   await new Promise((resolve) => setTimeout(resolve, 5))
@@ -269,7 +243,6 @@ test('降级：没有 storage 时功能照常，但 `persisted` 必须说「没�
   assert.deepEqual(pinnedRels(registry.controlOf('/w')), ['a.md'])
   assert.deepEqual(await createControlStore(null).read('/w'), null)
 
-  // 后端存在但 `open` 抛（version-mismatch / malformed-medium 那类）⇒ 一样是降级，不抛
   const broken = { kv: { open: async () => { throw new Error('version-mismatch') } } }
   const store = createControlStore({ backend: broken })
   assert.equal(await store.read('/w'), null)
@@ -277,8 +250,6 @@ test('降级：没有 storage 时功能照常，但 `persisted` 必须说「没�
 })
 
 test('真机缺陷回归：写失败时 `act()` 必须在**同一次响应**里就报 false', async () => {
-  // 真机实测到的老行为：第一次点击报 `persisted: true`（只是「后端在那儿」），
-  // 写其实失败了 —— 而介质文件从来没有出现过。现在 `act()` 等写完再说。
   const medium = fakeMedium()
   const backend = fakeBackend(medium)
   const store = createControlStore({ backend })
@@ -294,8 +265,6 @@ test('真机缺陷回归：写失败时 `act()` 必须在**同一次响应**里�
 })
 
 test('真机缺陷回归：同一进程里插件被加载多次 ⇒ 一个后端只留一个登记表', async () => {
-  // 这份 fake 的 `open` 第二次会抛（普通 Error，如实复现 json 后端的
-  // 「a unit has exactly one live handle」）⇒ 各自新建的第二个实例必然降级。
   const backend = fakeBackend()
   const first = sharedControlRegistry(backend)
   const second = sharedControlRegistry(backend)
@@ -306,8 +275,6 @@ test('真机缺陷回归：同一进程里插件被加载多次 ⇒ 一个后端
   assert.deepEqual(pinnedRels(second.controlOf('/w')), ['a.md'], '两个实例看到的是同一份状态')
   assert.deepEqual(backend.writes, [['put', 'pinned', '/w\u0000a.md']], '只开了一次、只写了一次')
 
-  // 反证：不走共享、各自新建的话，第二个实例的 `persisted` 会变成 false，
-  // 而模块级变量被最后一次加载覆盖 ⇒ 活跃实例恰恰是打不开的那个。
   const shared = fakeBackend()
   const a = createControlRegistry({ backend: shared })
   const b = createControlRegistry({ backend: shared })

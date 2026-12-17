@@ -59,10 +59,8 @@ import { tmpdir } from 'node:os'
 import { dirname, resolve, join, extname, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-/** 仓库根 = 本脚本所在目录的上一层（`knit/`）。用来算 README 里那条相对路径。 */
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
-/* ── 参数 ─────────────────────────────────────────────── */
 
 function arg(name, fallback = undefined) {
   const i = process.argv.indexOf(`--${name}`)
@@ -79,14 +77,6 @@ const start = arg('start')
 const end = arg('end')
 const dryRun = Boolean(arg('dry-run', false))
 
-/**
- * `--crop x,y,w,h`（**源画面**像素）。
- *
- * 为什么需要它：真机录屏是整屏（或至少带着左栏），而 README 只想要「对话 + 右侧栏」。
- * 裁切必须在这里做，不能事后手工跑一遍 ffmpeg —— 两个原因：
- *   ① `crop` 要排在 `scale` **前面**（先裁后缩）；反过来就是按已缩放的坐标去裁，会切错
- *   ② 画布高度是按输入比例算的，不先把裁切算进去，输出会带着一圈留边
- */
 const cropArg = arg('crop')
 let crop = null
 if (cropArg && cropArg !== true) {
@@ -113,7 +103,6 @@ if (!existsSync(src)) {
   process.exit(1)
 }
 
-/* ── 输入是「视频文件」还是「PNG 目录」 ──────────────── */
 
 const isDir = statSync(src).isDirectory()
 const VIDEO_EXT = new Set(['.mov', '.mp4', '.m4v', '.avi', '.mkv', '.webm'])
@@ -134,7 +123,6 @@ if (isDir) {
   console.log(`  输入：视频文件 ${src}（${mb} MB）`)
 }
 
-/* ── ffmpeg ───────────────────────────────────────────── */
 
 try {
   execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' })
@@ -143,16 +131,13 @@ try {
   process.exit(1)
 }
 
-/* ── 画布尺寸：GIF 要求恒定，混高宽比会被静默丢帧 ────── */
 
-/** 读 PNG 头里的宽高（IHDR：偏移 16 起 8 字节是 width/height，大端）。 */
 function pngSize(file) {
   const b = readFileSync(file)
   if (b.length < 24) return null
   return { w: b.readUInt32BE(16), h: b.readUInt32BE(20) }
 }
 
-/** 用 ffprobe 读视频宽高。 */
 function videoSize(file) {
   try {
     const out = execFileSync('ffprobe', [
@@ -171,8 +156,6 @@ if (!srcSize || !srcSize.w || !srcSize.h) {
   console.error(`❌ 读不出输入画面的宽高（${src}）—— 视频请确认 ffprobe 能读，PNG 请确认没损坏。`)
   process.exit(1)
 }
-// 画布高度按「首帧比例 × 目标宽」算，并压成偶数（部分编码器要求）
-// 有 --crop 时按**裁完**的比例算，否则输出会多出一圈留边
 const effW = crop ? crop.w : srcSize.w
 const effH = crop ? crop.h : srcSize.h
 if (crop && (crop.x + crop.w > srcSize.w || crop.y + crop.h > srcSize.h)) {
@@ -182,15 +165,6 @@ if (crop && (crop.x + crop.w > srcSize.w || crop.y + crop.h > srcSize.h)) {
 const H = Math.max(2, 2 * Math.round((width * effH) / effW / 2))
 console.log(`  画布：${width}×${H}（源 ${srcSize.w}×${srcSize.h}${crop ? ` → 裁到 ${crop.x},${crop.y} ${crop.w}×${crop.h}` : ''}；不同尺寸的帧会被居中留边，不会丢帧）`)
 
-/**
- * 单命令调色板法：`split` 出一路生成调色板，再拿它量化另一路。
- * 比两遍法少一次全量解码，且 `stats_mode=diff` 对「大部分静止、只有一处变化」
- * 的录屏特别合适 —— 正是我们这种「列表重排」的画面。
- *
- * ⚠️ `scale=W:H:force_original_aspect_ratio=decrease` + `pad` 这两步**不能省**：
- * GIF 复用器要求**恒定画布**，而它遇到尺寸变化的帧时**不报错、只把后面的帧丢掉**
- * （2026-09-21 实测：3 帧不同高宽比的输入 → 静默产出 1 帧）。
- */
 const FILTER = [
   ...(crop ? [`crop=${crop.w}:${crop.h}:${crop.x}:${crop.y}`] : []),
   `fps=${fps}`,
@@ -203,14 +177,6 @@ const FILTER = [
 
 const args = ['-y', '-hide_banner', '-loglevel', 'error']
 
-/**
- * 帧目录且**尺寸不一致**时，先落盘归一化一份，再从归一化的序列编码。
- *
- * 为什么不能只靠滤镜里的 `scale+pad`：帧尺寸一变，ffmpeg 要在滤镜图上重新协商尺寸，
- * 而下游接着 paletteuse 时**会静默丢掉后续帧**（实测 3 帧不同高宽比 → 只出 1 帧，
- * 且 `-loglevel error` 一声不吭）。先落盘统一尺寸就绕开了那次重新协商。
- * 真实录屏本来就是恒定尺寸，这一段只在「手工攒的帧」这种情形下才会跑。
- */
 let encodeSource = src
 let tempDir = null
 if (isDir) {
@@ -255,7 +221,6 @@ if (dryRun) {
 mkdirSync(dirname(outPath), { recursive: true })
 const t0 = Date.now()
 const r = spawnSync('ffmpeg', args, { stdio: ['ignore', 'inherit', 'inherit'] })
-/** 归一化用的临时目录不能留在磁盘上。 */
 const cleanup = () => { if (tempDir) { rmSync(tempDir, { recursive: true, force: true }); tempDir = null } }
 if (r.status !== 0) {
   cleanup()
@@ -266,10 +231,6 @@ cleanup()
 
 const kb = statSync(outPath).size / 1024
 
-/**
- * 编码后自检：**只有 1 帧的 GIF 等于什么都没录到**，而这种失败是静默的
- * （ffmpeg 不会报错）。宁可这里红，也不要让一张「不动的动图」混进 README。
- */
 function gifFrameCount(file) {
   try {
     const out = execFileSync('ffprobe', [
@@ -303,7 +264,6 @@ if (kb > 3000) {
   console.log('  ✅ 体积很健康。')
 }
 
-/* ── 录完要改的三处 ──────────────────────────────────── */
 
 const relOut = relative(REPO_ROOT, outPath)
 const inRepo = relOut && !relOut.startsWith('..')

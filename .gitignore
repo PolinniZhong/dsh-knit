@@ -8,3 +8,7 @@ package-lock.json
 .idea/
 .vscode/
 *.swp
+
+# 验收证据包（不进仓库：它们描述代码，不是代码；混进来会把 diff 撑成几千行）
+runs/
+.acceptance/

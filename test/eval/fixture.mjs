@@ -1,38 +1,8 @@
-/**
- * Knit 相关性排序 · 离线评测集
- *
- * 用途：给 `rankByRelevance` 一个**可重复、可对比**的质量刻度。
- * v0.6（BM25 + IDF）的目标就是让这个刻度明显高于 v0.5.2 的基线，
- * 并且此后任何改动都不许把它弄坏（PRD §6.1 / SDD §7.2）。
- *
- * 两条设计决定，都是为了「隔离出相关性本身」：
- *
- *  1. **所有文档共用同一个 mtimeMs。** 新鲜度因子 `(1 + 0.1·freshness)` 于是变成
- *     一个对所有文档相同的常数 —— 它不影响名次，评测测的就纯粹是相关性。
- *  2. **直接构造 `{haystack, mtimeMs}`，不走文件系统。** 被测对象是排序器，
- *     不是扫描器/解析器；把 I/O 与解析拉进来只会制造混淆变量。
- *     haystack 的口径严格照抄宿主（`src/host/index.js` 的 `readDoc`）：
- *     **整篇正文转小写**（v0.20 取消了「只取前 2500 字」的窗口）。
- *
- * 覆盖六类用例（PRD §6.1）：纯中文 / 纯英文技术词 / 中英混合 /
- * 高频词陷阱 / 长文档陷阱 / 退化场景，另加一条一次性罕见词（SDD §4.8）。
- */
 
-/** 固定的「现在」，让评测完全确定（不受运行时间影响）。 */
 export const NOW = 1_760_000_000_000
 
-/**
- * 所有文档共用同一个 mtime —— 见文件头说明 1。
- * 取 `NOW - 60s`，保证新鲜度因子是一个固定的正数而不是 0。
- */
 const SHARED_MTIME = NOW - 60_000
 
-/**
- * 造一条文档记录，haystack 口径与宿主一致。
- * @param {string} rel - 工作区相对路径
- * @param {{title: string, summary?: string, body?: string}} text - 三段文本
- * @returns {object} 文档记录
- */
 function doc(rel, { title, summary = '', body = '' }) {
   return {
     rel,
@@ -48,13 +18,6 @@ function doc(rel, { title, summary = '', body = '' }) {
   }
 }
 
-/**
- * 语料。
- *
- * 刻意让项目名 `knit` 与 `dsh` 出现在**几乎每一篇**里（高 df），
- * 这样「高频词污染」这个缺陷才有机会暴露出来：
- * 旧算法会给它们和别人一样的权重，于是满篇「knit」的 README 什么都赢。
- */
 export const CORPUS = [
   doc('README.md', {
     title: 'Knit',
@@ -182,7 +145,6 @@ Knit 的宿主只返回错误码，面向用户的文字全部由客户端词典
     `,
   }),
 
-  // 长文档陷阱：很长、把很多话题词各提一次，但哪一件都没讲清楚。
   doc('docs/long-archive.md', {
     title: 'Knit 归档长文',
     summary: 'Knit 的历史归档，涵盖许多话题。',
@@ -197,7 +159,6 @@ ${'Knit 归档归档归档归档归档归档归档归档归档。'.repeat(60)}
     `,
   }),
 
-  // 短文档陷阱的「正解」：短，但整篇都在讲一件事。
   doc('docs/peek-overlay.md', {
     title: '悬停浮层',
     summary: 'Knit 悬停入口按钮偷看最近五篇。',
@@ -208,7 +169,6 @@ Knit 浮层里的点击是即时响应的，不走列表接口，也不等轮询
     `,
   }),
 
-  // 媒体记录：haystack 只有文件名，summary 与 body 恒为空 —— 用来验证排序器不炸。
   {
     rel: 'docs/knit-screenshot.png',
     path: 'docs/knit-screenshot.png',
@@ -219,7 +179,6 @@ Knit 浮层里的点击是即时响应的，不走列表接口，也不等轮询
     haystack: { title: 'knit-screenshot.png', summary: '', body: '' },
   },
 
-  // 一次性罕见词：整个语料里只有这一篇含它。
   doc('docs/one-off.md', {
     title: '临时记录',
     summary: 'Knit 的一段临时笔记。',
@@ -277,14 +236,6 @@ function codeDoc(rel, head, kind = 'code') {
   }
 }
 
-/**
- * v0.19 新增的**文档**候选（只给混合场景用，不进 `CORPUS`）。
- *
- * 单独一份的理由：`CORPUS` 是 v0.6 起就被 21 条用例钉住的基线，往里加一篇
- * 就是在动历史刻度。Case C 需要一篇「相关但排在代码后面」的文档候选，
- * 于是把它放进 v0.19 自己的池子里 —— 两个对比臂（只 Markdown / Markdown+Code）
- * **都含它**，所以它不会变成某一臂的额外优势。
- */
 export const V019_DOCS = [
   doc('docs/architecture.md', {
     title: '架构分层',
@@ -301,18 +252,7 @@ related 分组，再冻结成一次 context epoch。session 的持久化不在�
   }),
 ]
 
-/**
- * v0.19 的代码语料 —— 三个真实 AI Coding 场景。
- *
- * 刻意让**不相关的东西也留在池子里**（`CORPUS` 那 16 篇文档全在），因为要回答的
- * 问题不是「代码能不能排第一」，而是：
- *
- * > 把代码放进同一个 BM25 池子之后，**原有文档的检索质量会不会被挤坏**。
- *
- * 那只有在真竞争里才量得出来。
- */
 export const CODE_CORPUS = [
-  // ── Case A：React / TypeScript ──────────────────────────
   codeDoc('src/components/Component.tsx', `
 import React, { useState, useEffect } from 'react'
 
@@ -376,7 +316,6 @@ export function useDebounced(value, ms = 200) {
 }
 `),
 
-  // ── Case B：Node / JavaScript ───────────────────────────
   codeDoc('src/plugin/plugin-loader.js', `
 /**
  * plugin loader：扫插件目录、读 metadata、注册到 loader 表。
@@ -431,7 +370,6 @@ export async function readMetadata(dir) {
 }
 `),
 
-  // ── Case C：混合上下文（文档 + 代码竞争同一层）──────────
   codeDoc('src/context/context-manager.ts', `
 /**
  * session context 的装配：把检索结果按 primary / supporting / related 分组，
@@ -459,21 +397,6 @@ export function loadSession(store, id) {
 `),
 ]
 
-/**
- * v0.19 必须**一个都不准进语料**的生成 / 噪声产物（需求 §6 §7 §35）。
- *
- * 这张表有两个消费方，所以放在这里而不是某个测试里：
- *
- *  1. `code-context.test.mjs` 拿它去**真实扫描**一个临时工作区，断言这 7 条
- *     在候选里一个都找不到（这是「verification」，不是「说明」）。
- *  2. 基准里用它算 noise rate —— 只要有一条出现在代码用例的 top-1，
- *     这个数就不再是 0。
- *
- * 注意 `node_modules` / `dist` / `coverage` 三条**同时**会被既有的 `SKIP_DIRS`
- * 挡掉：所以它们验的是「目录级排除仍然生效」，而 `app.min.js` / `bundle.generated.js`
- * / `app.js.map` / `package-lock.json` 验的是「新增的 code-specific noise 规则生效」。
- * 两层都要有，因为任意一层接手都不会让它们漏进来 —— 但测出来必须是零。
- */
 export const NOISE_RELS = [
   'node_modules/foo.js',
   'dist/app.js',
@@ -485,16 +408,7 @@ export const NOISE_RELS = [
 ]
 
 
-/**
- * 用例。
- *
- * `expect` 是**期望的 top-1**。
- * `notTop` 是**必须不能排第一**的文档 —— 专门用来钉死两个陷阱：
- * 满篇项目名的 README、以及什么话题都提一句的归档长文。
- * `expectTop3` 用来表达「排在前面就行」的弱断言（MRR 会自然反映）。
- */
 export const CASES = [
-  // ── 纯中文 ────────────────────────────────────────────
   {
     name: '中文：问排序怎么算',
     messages: ['相关性排序到底是怎么算出来的？', '我看不懂它凭什么把这篇排第一'],
@@ -540,7 +454,6 @@ export const CASES = [
     expect: 'docs/theme-tokens.md',
   },
 
-  // ── 纯英文技术词 ───────────────────────────────────────
   {
     name: '英文：HTTP Range',
     messages: ['does the video use HTTP Range for streaming', 'preload metadata only'],
@@ -558,7 +471,6 @@ export const CASES = [
     expect: 'docs/relevance-algorithm.md',
   },
 
-  // ── 中英混合 ──────────────────────────────────────────
   {
     name: '混合：score 字段语义',
     messages: ['recent 接口里的 score 什么时候是 null', 'mode 有哪几种取值'],
@@ -570,7 +482,6 @@ export const CASES = [
     expect: 'docs/relevance-algorithm.md',
   },
 
-  // ── 高频词陷阱：对话里塞满项目名 ────────────────────────
   {
     name: '陷阱：满口项目名，问的是排序',
     messages: [
@@ -590,7 +501,6 @@ export const CASES = [
     notTop: ['README.md', 'CHANGELOG.md'],
   },
 
-  // ── 长文档陷阱：正解是短文档，干扰项是长归档 ────────────
   {
     name: '陷阱：话题只在长归档里提了一句',
     messages: ['悬停浮层是怎么做的，会不会把页面推开', '点浮层里的东西是即时的吗'],
@@ -604,7 +514,6 @@ export const CASES = [
     notTop: ['docs/long-archive.md'],
   },
 
-  // ── 中文 n-gram 细分 ───────────────────────────────────
   {
     name: '中文：归档与竞品',
     messages: ['竞品里下载量最高的是哪一类插件', 'star 和下载量哪个更能说明问题'],
@@ -624,7 +533,6 @@ export const CASES = [
     notTop: ['README.md'],
   },
 
-  // ── 一次性的罕见词（SDD §4.8 的观察项）────────────────
   {
     name: '观察：罕见词是否会失控',
     messages: ['zqxwv 这个东西是什么'],
@@ -632,13 +540,6 @@ export const CASES = [
   },
 ]
 
-/**
- * v0.19 的代码用例 —— 需求 §34 点名的三个真实 AI Coding 场景。
- *
- * 标注口径与 `CASES` 完全相同（`expect` ＝ 期望的 top-1），**不新增一套标注格式**：
- * 二元标注够用，因为要回答的问题是「这块上下文有没有被找出来」，
- * 而不是「它比第二名好多少」。
- */
 export const CODE_CASES = [
   {
     name: 'V0.19-A React/TS：组件状态同步',
@@ -647,8 +548,6 @@ export const CODE_CASES = [
       'Component 里的 state 跟父级不同步，重新 render 之后还是旧值',
     ],
     expect: 'src/components/Component.tsx',
-    // 这四条是「任务里根本没提到、但池子里有的东西」——
-    // 架构文档、变更日志、临时笔记都不该赢过一个正在报 bug 的组件。
     notTop: ['docs/architecture.md', 'CHANGELOG.md', 'docs/one-off.md', 'docs/long-archive.md'],
   },
   {
@@ -671,32 +570,9 @@ export const CODE_CASES = [
   },
 ]
 
-/**
- * v0.19 的两个对比臂 —— **同一个语料形状，只差一个代码语料**。
- *
- * 这样「Markdown only vs Markdown + Code」就不是两次不同实验的比较，
- * 而是同一池子加料前后的差值，唯一变量就是代码。
- */
 export const V019_MD_ONLY = [...CORPUS, ...V019_DOCS]
 export const V019_WITH_CODE = [...V019_MD_ONLY, ...CODE_CORPUS]
 
-/**
- * 跑一遍评测。
- *
- * @param {(messages: string[], limit?: number) => Array<{term: string, weight: number}>} extract -
- *   关键词抽取（注入真实实现，便于新旧对比）
- * @param {(docs: object[], keywords: object[], now: number) => {docs: object[]}} rank -
- *   排序（注入真实实现）
- * @param {object[]} [corpus] - 语料；默认 `CORPUS`。
- *   v0.19 新增这个口子是为了量「同一个排序器在只 Markdown 与 Markdown+Code 上的差」——
- *   代码条目与文档条目走**完全相同的** `{rel, haystack, mtimeMs}` 形状，
- *   所以不值得（也不允许）为代码另写一个评测器。
- * @param {object[]} [cases] - 用例；默认 `CASES`
- * @returns {{total: number, top1: number, top1Rate: number, mrr: number,
- *   misses: Array<{name: string, got: string, want: string}>,
- *   trapViolations: Array<{name: string, offender: string}>,
- *   degenerate: number, ranks: number[]}} 评测结果
- */
 export function runEval(extract, rank, corpus = CORPUS, cases = CASES) {
   let top1 = 0
   let mrrSum = 0
@@ -710,15 +586,12 @@ export function runEval(extract, rank, corpus = CORPUS, cases = CASES) {
     const { docs: ranked } = rank(corpus, keywords, NOW)
     const order = ranked.map((d) => d.rel)
     const position = order.indexOf(testCase.expect)
-    // 名次从 1 开始；找不到记为 0（对 MRR 没有贡献）
     const rank1 = position === -1 ? 0 : position + 1
     ranks.push(rank1)
     mrrSum += rank1 > 0 ? 1 / rank1 : 0
     if (rank1 === 1) top1 += 1
     else misses.push({ name: testCase.name, got: order[0] || '(空)', want: testCase.expect })
 
-    // 退化排序：只有一篇有分、其余全 0。名次就没有信息量了 ——
-    // 这种情况必须被看见，否则「提升」可能只是语料没配对。
     if (ranked.filter((d) => d.raw > 0).length <= 1) degenerate += 1
 
     for (const offender of testCase.notTop || []) {

@@ -39,16 +39,6 @@ import {
 import { createIndexStore, refsShapeOk } from '../src/host/index-store.js'
 import { fakeStorageBackend, makeWorkspace } from './fixture.mjs'
 
-/**
- * 起一个「进程」：重置内存态 → 接上存储 → 设定抽验预算。
- *
- * `budget` 默认 **0**（关掉抽验 ⇒ `readFiles` 就是纯整读次数）；要测生产默认值就传
- * `defaultBudget: true`。两个都不能省，因为 `resetIndexMemory()` 会把预算也复位。
- *
- * @param {{tables: object}|null} medium - 介质（`null` = 没有存储）
- * @param {{budget?: number, defaultBudget?: boolean}} [options] - 预算控制
- * @returns {{store: object|null, medium: object|null}} 存储句柄（要 `await store.flush()`）
- */
 function boot(medium, options = {}) {
   resetIndexMemory()
   const backend = medium ? fakeStorageBackend(medium) : null
@@ -60,29 +50,23 @@ function boot(medium, options = {}) {
   return { store, medium: backend ? backend.medium : null }
 }
 
-/** 这一批语料里被索引的条目数（docs + code；media 不进索引）。 */
 const indexed = (collected) => collected.docs.length + collected.code.length
 
-/** 全部条目的 rel（文档 + 代码）。 */
 const relsOf = (collected) => [...collected.docs, ...collected.code].map((doc) => doc.rel)
 
-/** 跑一次相关检索并取出这一页的 rel（顺序即名次）。 */
 const pageOf = async (root, query) => {
   const payload = await scan(root, 40, { sort: 'relevance', kind: 'context', query })
   return payload
 }
 
-/** 跑一次**时间序**检索 —— 这条路上扫描会真的查索引（复用 + 对账都在这里）。 */
 const timePageOf = async (root) => scan(root, 40, { sort: 'time', kind: 'context' })
 
-/** 语料模型指纹：只比「索引本来就能提供的那几样」（rel / 标题 / 摘要 / 内容指纹）。 */
 const corpusFingerprint = (collected) => JSON.stringify(
   [...collected.docs, ...collected.code]
     .map((doc) => [doc.rel, doc.title, doc.summary, doc.headHash])
     .sort((a, b) => (a[0] < b[0] ? -1 : 1)),
 )
 
-/** Context Pack 的指纹：四层的 rel 序列（成员 + 顺序都算进去）。 */
 async function packFingerprint(root, query) {
   const payload = await pageOf(root, query)
   const pack = await buildContextFor(payload.hostRoot, {
@@ -92,7 +76,6 @@ async function packFingerprint(root, query) {
     .map((tier) => (pack[tier] || []).map((item) => item.rel)))
 }
 
-/* ── 1 · 核心声明：重启后未变化的文件不再整读 ─────────── */
 
 test('冷启整读每一篇；「重启」后未变化的文件**一次整读都没有**（§6 第 1、4 条）', async () => {
   const root = makeWorkspace()
@@ -107,7 +90,6 @@ test('冷启整读每一篇；「重启」后未变化的文件**一次整读都
   assert.equal(coldStats.put, indexed(coldOut), '第一次要把整份索引写下去')
   assert.ok(indexed(coldOut) > 0)
 
-  // 「重启」= 同一份介质 + 全新的后端与 store
   const warm = boot(medium)
   const warmOut = await collectDocs(root)
   const warmStats = indexStatsFor(root)
@@ -118,8 +100,6 @@ test('冷启整读每一篇；「重启」后未变化的文件**一次整读都
   assert.equal(warmStats.del, 0)
   assert.deepEqual(relsOf(warmOut).sort(), relsOf(coldOut).sort(), '语料成员必须逐字一致')
 
-  // 结构型证据：复用出来的条目**没有正文**（正文只可能来自整读），
-  // 也**没有原文首部**（修法 ①：索引只存抽取结果，不存 16KB 原文）
   for (const doc of [...warmOut.docs, ...warmOut.code]) {
     assert.equal(doc.body, '', `${doc.rel} 复用项不该带正文`)
     assert.equal(doc.bodyReady, false)
@@ -127,7 +107,6 @@ test('冷启整读每一篇；「重启」后未变化的文件**一次整读都
     assert.equal(refsShapeOk(doc.refs), true, `${doc.rel} 复用项必须带抽取结果 refs`)
     assert.match(doc.headHash, /^[0-9a-f]{16}$/)
   }
-  // 抽取结果必须与冷启读盘时算出来的逐字相同 —— 关系与引用图就是靠它才不用重读
   const before = new Map([...coldOut.docs, ...coldOut.code].map((doc) => [doc.rel, doc.refs]))
   for (const doc of [...warmOut.docs, ...warmOut.code]) {
     assert.deepEqual(doc.refs, before.get(doc.rel), `${doc.rel} 的引用抽取结果必须与读盘结果一致`)
@@ -147,7 +126,6 @@ test('同一进程内第二次扫描走的是**进程内 cache**，不是索引�
   assert.deepEqual(relsOf(second).sort(), relsOf(first).sort())
 })
 
-/* ── 2 · 抽验：mtime+size 不是唯一证据 ────────────────── */
 
 test('默认预算（8）：复用项会按指纹复核一遍（§6 第 5 条的权威就是对账）', async () => {
   const root = makeWorkspace()
@@ -166,31 +144,10 @@ test('默认预算（8）：复用项会按指纹复核一遍（§6 第 5 条的
 })
 
 test('抽验是**承重的**：同 mtime 同 size 的改写靠指纹抓得到；预算设 0 就会漏（§4 第 4 条）', async () => {
-  /**
-   * 造一个「内容变了但 mtime 与 size 都没变」的文件。
-   *
-   * 这不是人为刁难：`git checkout`、编辑器「保存格式」、脚本原地替换都可能撞上；
-   * 只要索引把 mtime+size 当唯一证据，这种改写就会被**静默交付成旧内容**。
-   *
-   * ⚠️ 观测量是 `title`（由 `# 陈旧 A` / `# 陈旧 B` 解析出来），不是 `head` ——
-   * 修法 ① 之后复用项不带原文首部，而标题正是「这条记录到底来自哪一版内容」的
-   * 用户可见证据。
-   *
-   * @param {number} budget - 抽验预算
-   * @returns {Promise<{title: string, stats: object}>} 复用出来的标题与统计
-   */
   const stale = async (budget) => {
     const root = makeWorkspace([['docs/stale.md', '# 陈旧 A\n\nAAAA\n']])
     const abs = join(root, 'docs/stale.md')
 
-    /* 🔴 「同 mtime 同 size」是这条用例的**前提**，所以 mtime 必须**按构造相等**，不能「还原」。
-       踩过的坑（连续四个版本 CI 各红一次：v0.23.0 / v0.23.1 / v0.24.0 / v0.25.0）：
-       以前写 `utimesSync(abs, before.atimeMs / 1000, before.mtimeMs / 1000)` —— 浮点秒在 Linux 上
-       还原不出逐位相同的 `mtimeMs`（截断到整秒），于是「同 mtime」根本没造出来，索引走的是**正常的
-       mtime 变更路径**，指纹抽验压根没被考到。两种表现（都观测到了）：
-         · 预算 8 ⇒ 不经过抽验，`repaired` 仍是 0 ⇒ `:207` 红；
-         · 预算 0 ⇒ 照样重读，拿到新内容 ⇒ `:211` 红。
-       现在把两次的 mtime 都钉成**同一个显式整数秒**（构造上必然逐位相等），断言也从 `<=1` 收紧到 `===`。 */
     const PINNED_S = 1767225600 // 2026-01-01T00:00:00Z —— 整数秒，跨平台逐位可复现
     utimesSync(abs, PINNED_S, PINNED_S)
     const before = statSync(abs)
@@ -217,7 +174,6 @@ test('抽验是**承重的**：同 mtime 同 size 的改写靠指纹抓得到；
   assert.match(guarded.title, /B/, '默认预算下必须抓到改写并重建')
   assert.equal(guarded.stats.repaired, 1, '抓到一个坏记录')
 
-  // **证伪**：把抽验预算设成 0，同一条路径就漏了 —— 证明这道守卫不是装饰。
   const unguarded = await stale(0)
   assert.match(unguarded.title, /A/, '预算 0 时索引会照旧交付陈旧记录（所以默认预算不能是 0）')
   assert.equal(unguarded.stats.repaired, 0)
@@ -233,8 +189,6 @@ test('抽验预算是**硬上限**，且它只读头部（不改语料、不误�
   await cold.store.flush()
   assert.ok(indexed(first) > 1, '样本要够多，否则测不出上限')
 
-  // 预算 1：三轮各核一条（游标轮转 ⇒ 不会每轮都核同一条，但这一点不可从外部观测，
-  // 这里只钉死可证伪的部分：核验数等于预算、不多核也不少核）。
   for (let round = 0; round < 3; round += 1) {
     boot(medium, { budget: 1 })
     const out = await collectDocs(root)
@@ -246,7 +200,6 @@ test('抽验预算是**硬上限**，且它只读头部（不改语料、不误�
   }
 })
 
-/* ── 3 · 变化：只重建变化的那一个（§6 第 2 条）────────── */
 
 test('改一个文件：只重新处理该文件，其余仍由索引复用', async () => {
   const root = makeWorkspace()
@@ -305,12 +258,9 @@ test('删除一个文件：下一次检索不返回它，索引项也清掉（§
   rmSync(join(root, 'docs/gone.md'))
 
   boot(medium)
-  // 相关检索这条路上（修法 ②）**不查索引**，所以「过期索引项被清掉」不是它的职责 ——
-  // 它只负责一件事：被删的文件不许出现在这一页、也不许留在名次里。
   const payload = await pageOf(root, 'zebrakw')
   assert.ok(!payload.docs.some((doc) => doc.rel === 'docs/gone.md'), '被删的不许出现在这一页')
   assert.ok(!payload.ranked.some((doc) => doc.rel === 'docs/gone.md'), '也不许留在全量名次里')
-  // 对账（过期项的清理）发生在**查索引**的那条路上 —— 时间序扫描。
   const timePage = await timePageOf(root)
   assert.ok(!timePage.docs.some((doc) => doc.rel === 'docs/gone.md'), '时间序里也不许有它')
   const stats = indexStatsFor(root)
@@ -332,7 +282,6 @@ test('重命名 = 删旧 + 增新：旧 rel 不残留，新 rel 立刻可检索'
   const rels = payload.ranked.map((doc) => doc.rel)
   assert.ok(rels.includes('docs/new.md'), '新路径必须立刻参与检索')
   assert.ok(!rels.includes('docs/old.md'), '旧路径不许残留')
-  // 对账发生在**查索引**的那条路上 —— 时间序扫描（修法 ②）。
   const timeRels = (await timePageOf(root)).docs.map((doc) => doc.rel)
   assert.ok(timeRels.includes('docs/new.md') && !timeRels.includes('docs/old.md'))
   const stats = indexStatsFor(root)
@@ -342,7 +291,6 @@ test('重命名 = 删旧 + 增新：旧 rel 不残留，新 rel 立刻可检索'
   assert.equal(stored.has('docs/new.md'), true)
 })
 
-/* ── 4 · 降级：坏存储不许把检索带崩（§6 第 6 条）──────── */
 
 test('没有存储：功能照常，理由说清楚，且一条索引都不写', async () => {
   const root = makeWorkspace()
@@ -380,7 +328,6 @@ test('介质损坏 / 记录缺指纹：当未验证重建，绝不抛', async ()
   const first = await collectDocs(root)
   await cold.store.flush()
 
-  // 把一条记录改成「只有 mtime+size」的 v1 形状（缺 headHash），再把另一条打成畸形
   const table = medium.tables.files
   const keys = Object.keys(table)
   const victim = keys[0]
@@ -396,7 +343,6 @@ test('介质损坏 / 记录缺指纹：当未验证重建，绝不抛', async ()
   const doc = [...second.docs, ...second.code].find((item) => item.rel === victimRel)
   assert.match(doc.headHash, /^[0-9a-f]{16}$/, '重建之后指纹要补回来')
 
-  // `loadAll()` 直接抛（真实后端在介质损坏时报 `malformed-medium`）：当空索引，照常检索
   resetIndexMemory()
   setIndexRegistry(createIndexStore({ backend: fakeStorageBackend({ tables: {} }, { brokenLoad: true }) }))
   setIndexVerifyBudget(0)
@@ -406,7 +352,6 @@ test('介质损坏 / 记录缺指纹：当未验证重建，绝不抛', async ()
   assert.deepEqual(relsOf(out).sort(), relsOf(first).sort())
 })
 
-/* ── 5 · 一致性：索引开/关，Context Pack 必须一致（§6 第 7 条）── */
 
 test('索引开启 / 关闭：同一语料同一任务，Context Pack 成员与排序逐字一致', async () => {
   const root = makeWorkspace([
@@ -416,7 +361,6 @@ test('索引开启 / 关闭：同一语料同一任务，Context Pack 成员与�
   const query = '相关性排序 sidebar IDF'
   const medium = { tables: {} }
 
-  // ① 有索引、且是热的
   const cold = boot(medium)
   await collectDocs(root)
   await cold.store.flush()
@@ -424,21 +368,15 @@ test('索引开启 / 关闭：同一语料同一任务，Context Pack 成员与�
   await collectDocs(root)
   const warm = await packFingerprint(root, query)
 
-  // ② 冷启（索引刚建好那一轮）
   boot(medium, { budget: 0 })
   const withIndex = await packFingerprint(root, query)
   assert.equal(withIndex, warm, '冷启与热索引在同一语料上必须给同一个包')
 
-  // ③ 完全没有索引
   boot(null)
   const without = await packFingerprint(root, query)
   assert.equal(without, withIndex, '「索引开 / 关」两份 Context Pack 必须逐字相同')
   assert.ok(JSON.parse(withIndex).some((tier) => tier.length > 0), '指纹不能是个空包')
 
-  // ④ 语料层一致性 —— **修法 ② 之后，这才是真正吃了索引的那条口径**。
-  //    ①②③ 走的是相关检索，而它在修法 ② 里不查索引（两边走同一条路，相等是平凡的，
-  //    留在这里当回归守卫）；低层取数（`collectDocs`，时间序扫描也走它）会真的复用，
-  //    它交出来的语料模型必须与「没有索引、全部整读」逐字一致。
   boot(medium, { budget: 0 })
   const reusedCorpus = await collectDocs(root)
   assert.ok(indexStatsFor(root).reused > 0, '这条口径必须真的用上了索引，否则一致性是白证的')
@@ -450,9 +388,7 @@ test('索引开启 / 关闭：同一语料同一任务，Context Pack 成员与�
   )
 })
 
-/* ── 6 · 内存态：重置干净，别留下跨用例的鬼影 ─────────── */
 
-/* ── 6 · 修法 ②：索引只在「用不着正文」的路上查（2026-10-10）── */
 
 test('修法 ②：要正文的相关检索**不查索引**，时间序才吃索引（两条路都能证伪）', async () => {
   const root = makeWorkspace([
@@ -465,9 +401,6 @@ test('修法 ②：要正文的相关检索**不查索引**，时间序才吃索
   await collectDocs(root)
   await cold.store.flush()
 
-  // ① 相关检索（排序改「相关」+ 真的抽到关键词）：BM25 要全部正文 ⇒ 整读，且不装载索引。
-  //    证伪方式：把 `scan()` 里的 `{ index: mode !== 'relevance' }` 换成不传，
-  //    `skipped` 会变 false、`reused` 会大于 0，这一节立刻红。
   boot(medium)
   const page = await pageOf(root, 'zebrakw')
   const rel = indexStatsFor(root)
@@ -476,9 +409,6 @@ test('修法 ②：要正文的相关检索**不查索引**，时间序才吃索
   assert.equal(rel.reused, 0, '也不许把没有正文的复用条目交给 BM25')
   assert.equal(rel.readFiles, rel.candidates, '它只能整读全部候选')
 
-  // ② 时间序：完全吃索引里的字段 ⇒ 真的复用。
-  //    证伪方式：删掉 `collectDocs()` 里的 `useIndex` 判定（永远查索引），`readFiles`
-  //    会变成 0 而不是 candidates，这一节红。
   boot(medium)
   await timePageOf(root)
   const t = indexStatsFor(root)
@@ -503,12 +433,6 @@ test('resetIndexMemory：统计清零、注册表断开、预算复位', async (
   assert.equal(indexStatsFor(root).readFiles, indexed(again), '重置后只能重新全读')
 })
 
-/**
- * 直接读一次存储（断言「过期项真的不在盘上了」时用）。
- * @param {string} root - 工作区根
- * @param {{tables: object}} medium - 介质
- * @returns {Promise<Map<string, object>>} rel → 记录
- */
 async function indexStoreOf(root, medium) {
   const store = createIndexStore({ backend: fakeStorageBackend(medium) })
   return store.read(root)

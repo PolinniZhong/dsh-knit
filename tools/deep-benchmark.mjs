@@ -34,7 +34,6 @@ import { SIZES, GATES, makeScaleWorkspace, timeWorkspace } from '../test/deep-co
 
 export { SIZES, GATES, makeScaleWorkspace, timeWorkspace }
 
-/** 把一行结果打成表里的样子。 */
 function row(label, r) {
   return [
     label.padEnd(12),
@@ -47,7 +46,6 @@ function row(label, r) {
   ].join(' ')
 }
 
-/** 跑合成语料那一半。 */
 export async function runSynthetic(sizes = SIZES) {
   const rows = []
   for (const n of sizes) {
@@ -62,7 +60,6 @@ export async function runSynthetic(sizes = SIZES) {
   return rows
 }
 
-/** 真工作区那一半：跑一次真实目录（默认是本仓库所在的那一级）。 */
 export async function runReal(root) {
   const r = await timeWorkspace(root)
   return { root, ...r }

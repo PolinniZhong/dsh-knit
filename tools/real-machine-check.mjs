@@ -1,22 +1,3 @@
-/**
- * Knit · **真机集成验证**（不是单测）
- *
- * 起一个**真实的 cordis 容器** + **真实的 ToolRuntime**，把 Knit 的宿主半边挂进去，
- * 然后**通过注册表**执行 `knit_docs`。与 `npm test` 的区别：
- * 注册、参数、**输出 schema 校验**全部由真实的 `@deepseek-ai/dsh-tools` 完成 ——
- * 单测用的是替身，证明不了「真实框架会接受它」。
- *
- * 用法：
- *   node knit/tools/real-machine-check.mjs
- *
- * ⚠️ 它**依赖本机装了 DSH**（会去 `@deepseek-ai/*` 的安装目录找包），
- * 所以**不进 `npm test`**（那里必须零依赖、换台机器也能跑）。
- * 也**不在 npm 包的 `files` 里**，不会跟着发布出去。
- *
- * 它**验不了**的两件事（必须重启 DSH，见 `01_ Knit PRD/Knit_SDD-v0.8-*.md` §七）：
- *   1. 面板那行「按「xxx」排序」—— 需要运行中的宿主加载新代码
- *   2. agent 拿到结果后还会不会自己 glob 一遍 —— 需要新的工具描述真的生效
- */
 import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir, homedir } from 'node:os'
 import { join, dirname } from 'node:path'
@@ -29,7 +10,6 @@ const ok = (label, pass, detail = '') => {
   return pass
 }
 
-/* ── 找 DSH 的包目录 ─────────────────────────────────── */
 const CANDIDATES = [
   process.env.DSH_PACKAGES_DIR,
   join(homedir(), '.dsh/profiles/web/node_modules/@deepseek-ai'),
@@ -50,7 +30,6 @@ const { Context } = await import(pathToFileURL(join(dsh, 'cordis/lib/index.js'))
 const Tools = await import(pathToFileURL(join(dsh, 'dsh-tools/lib/index.js')).href)
 const SP = await import(pathToFileURL(join(dsh, 'dsh-system-prompt/lib/index.js')).href)
 
-/* ── ① 真实容器 + 真实注册 ───────────────────────────── */
 console.log('① 挂进真实 cordis 容器与真实 ToolRuntime')
 const ctx = new Context()
 await ctx.plugin(SP.default)
@@ -64,14 +43,11 @@ const names = ctx.tools.schemas().map((s) => s.name)
 ok('knit_docs 注册进真实注册表', names.includes('knit_docs'), names.join(', ') || '(空)')
 const schema = ctx.tools.schemas().find((s) => s.name === 'knit_docs')
 if (schema) {
-  // v0.9：描述要同时说清「凭什么信这个排名」与行为引导，两者都有实测支撑
-  // （见 tools/scale-benchmark.mjs 与 Knit_SDD-v0.8 §8.4）
   ok('描述说明了「比你自己数准」', schema.description.includes('beats matching filenames'))
   ok('描述点名了行为引导', schema.description.includes('prefer it to doing that yourself'))
   ok('参数只有 query / limit', Object.keys(schema.parameters.properties).join(',') === 'query,limit')
 }
 
-/* ── ② 真工作区 ─────────────────────────────────────── */
 const bare = mkdtempSync(join(tmpdir(), 'knit-real-'))
 mkdirSync(join(bare, 'docs'), { recursive: true })
 writeFileSync(join(bare, 'README.md'), '# 项目说明\n\n这是主文档，讲扩展名白名单与路径越界防护。\n')
@@ -80,13 +56,6 @@ writeFileSync(join(bare, 'docs/theme.md'), '# 主题令牌\n\n灰色太深时的
 writeFileSync(join(bare, 'docs/note.md'), '# 随手记\n\n很短的一条。\n')
 process.on('exit', () => rmSync(bare, { recursive: true, force: true }))
 
-/**
- * 通过真实注册表执行一次工具。
- * @param {object} args - 工具参数
- * @param {object|undefined} agent - 假 agent
- * @param {string} callId - 调用 id
- * @returns {Promise<{text: string, isError: boolean}>} 模型会看到的内容
- */
 async function call(args, agent, callId = 'c') {
   const r = await ctx.tools.execute({
     callId, name: 'knit_docs', arguments: args, agent,
@@ -98,7 +67,6 @@ async function call(args, agent, callId = 'c') {
 
 const agent = { session: { header: { cwd: bare, id: 'sess-check' }, snapshotEvents: () => [] } }
 
-/* ── ③ 执行 + 输出 schema 校验 ───────────────────────── */
 console.log('\n② 通过 ctx.tools.execute 执行（输出经真实 schema 校验）')
 const cases = [
   ['扩展名白名单都放行什么', '扩展名白名单'],
@@ -112,8 +80,6 @@ for (const [query, wantTopic] of cases) {
   ok(`  ↳ 话题是「${wantTopic}」`, text.includes(`「${wantTopic}`), first.match(/「[^」]*」/)?.[0] || '(无)')
 }
 
-// v0.11 ②：命中段落。这一条**只有在真实 apply() 里把 readDocument 注入进去**才会出现 ——
-// 单测传的是替身，这里传的是 `index.js` 的真实注册路径，所以它守的是「接线」而不是算法。
 {
   const { text } = await call({ query: '扩展名白名单都放行什么', limit: 3 }, agent, 'snippet')
   const matchLine = text.split('\n').find((l) => l.includes('match: '))
@@ -126,7 +92,6 @@ ok('不传 query 且对话为空 → 如实退回时间序',
   noQuery.text.startsWith('Not enough conversation') && noQuery.text.includes('of 4 Markdown documents'),
   noQuery.text.split('\n')[0])
 
-/* ── ④ 错误路径 ─────────────────────────────────────── */
 console.log('\n③ 错误路径（必须是可读错误，不是未捕获异常）')
 for (const [label, a] of [
   ['没有 agent', undefined],
@@ -140,7 +105,6 @@ for (const [label, a] of [
   }
 }
 
-/* ── ⑤ 面板那行（走同一个 scan()）──────────────────── */
 console.log('\n④ 面板那行「按「xxx」排序」（与工具同一个 scan()）')
 const { scan } = kit
 for (const [query, want] of [['扩展名白名单都放行什么', '扩展名白名单'], ['悬停浮层是怎么做的', '悬停浮层']]) {

@@ -57,9 +57,7 @@
  * 全部是确定性字符串运算，没有模型调用，没有网络请求，没有任何依赖。
  */
 
-/* ── 停用词 ─────────────────────────────────────────── */
 
-/** 英文停用词（小写）。 */
 const EN_STOP = new Set([
   'the', 'and', 'for', 'are', 'but', 'not', 'you', 'all', 'can', 'her', 'was', 'one', 'our',
   'out', 'day', 'get', 'has', 'him', 'his', 'how', 'its', 'new', 'now', 'old', 'see', 'two',
@@ -73,7 +71,6 @@ const EN_STOP = new Set([
   'var', 'let', 'const', 'function', 'return', 'import', 'export', 'default', 'async', 'await',
 ])
 
-/** 中文单字停用词：一个 gram 的字符全在这里面就丢掉。 */
 const CN_STOP_CHARS = new Set([
   '的', '了', '是', '在', '我', '你', '他', '她', '它', '们', '这', '那', '有', '和', '与',
   '就', '都', '也', '不', '没', '很', '会', '能', '要', '把', '被', '让', '给', '从', '到',
@@ -83,7 +80,6 @@ const CN_STOP_CHARS = new Set([
   '九', '十', '呢', '吗', '吧', '啊', '哦', '嗯', '呀', '么', '些', '嘛', '啦',
 ])
 
-/** 中文 2-gram 停用词（常见虚词组合，单字停用表盖不住）。 */
 const CN_STOP_BIGRAMS = new Set([
   '我们', '你们', '他们', '她们', '这个', '那个', '这些', '那些', '什么', '怎么', '可以',
   '需要', '一个', '就是', '不是', '没有', '已经', '还是', '因为', '所以', '但是', '如果',
@@ -92,25 +88,6 @@ const CN_STOP_BIGRAMS = new Set([
   '一些', '有点', '有点', '有点', '以后', '以前', '之后', '之前', '的话', '来说', '方面',
 ])
 
-/**
- * **首尾出现即判定为「跨词边界碎片」**的虚词集合。
- *
- * 中文没有词边界，n-gram 会把相邻两个词的字粘在一起（「图片和」「个插」「的排」）。
- * 这类碎片有两个共同特征：**首字或尾字是纯虚词**。它们几乎不可能是真词，
- * 却会占满候选位，把「图片」「排序」这种真实存在的词挤掉。
- *
- * 这是**窄集**，不是 `CN_STOP_CHARS` 全表 —— 后者含「上/中/里/前/后/大/小/一…」，
- * 那些是常见**构词成分**（上传、上下文、中间、下游…），拿它们做首尾判定会误杀真词。
- * 实测：窄集与宽集在评测集上表现完全相同（top-1 95.2% / MRR 0.976），
- * 但窄集保住了上面那些词。
- *
- * ⚠️ **「对」在 v0.8 被移出这个集合。** 它是介词，但也是**构词成分**：
- * 对比、对话、对象、对齐 都是真词，判在首字会把它们全部误杀
- * （实测：「对比度」被切成了碎片「比度」）。
- * 移出之后评测四项指标**一个都没变**（top-1 95.2% / MRR 0.976 / 陷阱 0）。
- * 移除是免费的，所以做了；**再往下裁就没有额外收益**（试过 以/从/到/及/或/为/之/于/并/等/着/过/来/去，
- * 标签一个都没变好），所以停在这里，不再扩大。
- */
 const CN_EDGE_STOP = new Set([
   '的', '了', '是', '在', '和', '与', '就', '都', '也', '很', '把', '被', '让', '给',
   '从', '到', '为', '以', '及', '或', '但', '而', '之', '于', '并', '等', '着',
@@ -119,22 +96,13 @@ const CN_EDGE_STOP = new Set([
   '说', '做', '用', '好', '多', '少', '来', '去', '出', '入', '时', '话', '个',
 ])
 
-/* ── 分词（只用于查询侧） ───────────────────────────── */
 
-/** 单个 CJK 字符。用来扫出连续的汉字段，同时保留原文位置。 */
 const CJK_RE = /[\u4e00-\u9fff]/
 
-/** 一个词最多留几个位置（只用于合并话题标签，不需要穷举）。 */
 const MAX_SPANS_PER_TERM = 8
 
-/** 合并后的标签最长几个字。真词一般不超过这个长度（扩展名白名单 = 6）。 */
 const MAX_LABEL_CHARS = 6
 
-/**
- * 给一个 n-gram 打分用的字符集检查。
- * @param {string} gram - 待检查的片段
- * @returns {boolean} 是否全是停用字符
- */
 function allStopChars(gram) {
   for (const ch of gram) {
     if (!CN_STOP_CHARS.has(ch)) return false
@@ -142,37 +110,16 @@ function allStopChars(gram) {
   return true
 }
 
-/**
- * 把一段对话文本切成候选词，**并带上每个词在原文里的位置**。
- *
- * 位置是给「当前话题」标签用的：候选里难免有跨词边界的碎片
- * （`项目文` / `目文档` 都是「项目文档」的碎片），但**它们覆盖的区间是重叠的** ——
- * 把重叠区间合并再切原文，就还原出真词「项目文档」。
- * 见 `readableTopics()`。
- *
- * 只在**查询侧**使用。文档侧不调它 —— 那是为了性能，见文件头说明。
- *
- * 规则（与 v0.6 的 `tokenize` 逐字一致，只是多带位置）：
- *   - ASCII 词 / 标识符：`[A-Za-z][A-Za-z0-9_]{2,29}`，小写后丢掉英文停用词
- *   - 中文：按非 CJK 字符切段，每段长度 ≥ 2 时产出**全部 2-gram 与 3-gram**，
- *     2-gram 丢掉中文停用 bigram，全是停用字符的 gram 丢掉
- *
- * @param {string} text - 文本（调用方保证已是小写；中文不受影响）
- * @returns {Array<{term: string, start: number, end: number}>} 词与它在 `text` 里的区间
- */
 export function tokenizeSpans(text) {
   if (!text) return []
   const out = []
 
-  // ASCII 词 / 标识符（chokidar、TypeScript、ctx.sidebarRightTabs…）
   for (const m of text.matchAll(/[A-Za-z][A-Za-z0-9_]{2,29}/g)) {
     const token = m[0].toLowerCase()
     if (EN_STOP.has(token)) continue
     out.push({ term: token, start: m.index, end: m.index + m[0].length })
   }
 
-  // 中文 2-gram / 3-gram。
-  // **不能用 replace + split 找 run** —— 那会丢掉原文位置，只能自己扫。
   let i = 0
   while (i < text.length) {
     if (!CJK_RE.test(text[i])) {
@@ -198,34 +145,11 @@ export function tokenizeSpans(text) {
   return out
 }
 
-/**
- * 把一段对话文本切成候选词（只要词，不要位置）。
- *
- * 与 `tokenizeSpans` 产出的词表**逐字一致**，只是把位置丢掉了。
- * 保留这个导出是因为 v0.6 的「抽词零变化」守卫测试直接对着它断言。
- *
- * @param {string} text - 文本
- * @returns {string[]} 词表，含重复
- */
 export function tokenize(text) {
   return tokenizeSpans(text).map((tok) => tok.term)
 }
 
-/* ── 关键词抽取 ─────────────────────────────────────── */
 
-/**
- * 把一段文本的词频累加进两张表，并记下每个词在原文里的位置。
- *
- * **原始次数与加权分数分开记**：权重只影响排序，不影响「够不够格」。
- * 否则一条消息权重 3，里面出现一次的词也会被当成出现 3 次，噪音全进来了。
- *
- * @param {string} text - 文本
- * @param {number} weight - 这段话的权重倍数
- * @param {Map<string, number>} raw - 原始出现次数
- * @param {Map<string, number>} weighted - 加权分数
- * @param {Map<string, Array<{text: string, start: number, end: number}>>} spans - 词 → 它在原文里的区间
- * @returns {void}
- */
 function accumulate(text, weight, raw, weighted, spans) {
   for (const tok of tokenizeSpans(text)) {
     const term = tok.term
@@ -280,7 +204,6 @@ export function extractKeywords(messages, limit = 30) {
     .map(([term, weight]) => ({ term, weight, seen: raw.get(term) || 0 }))
     .filter((entry) => {
       if (/^[a-z]/.test(entry.term)) return entry.seen >= 1
-      // 跨词边界的碎片：首字或尾字是纯虚词。判在门槛之前 —— 它比「出现几次」更根本。
       if (CN_EDGE_STOP.has(entry.term[0])) return false
       if (CN_EDGE_STOP.has(entry.term[entry.term.length - 1])) return false
       return entry.seen >= 2 || entry.weight >= 3
@@ -291,7 +214,6 @@ export function extractKeywords(messages, limit = 30) {
   const picked = []
   for (const entry of ranked) {
     if (picked.length >= limit) break
-    // 去重叠：已经选了「相关性排序」，就不再要「相关性」和「排序」
     if (picked.some((p) => p.term.includes(entry.term) || entry.term.includes(p.term))) continue
     picked.push(entry)
   }
@@ -303,7 +225,6 @@ export function extractKeywords(messages, limit = 30) {
   }))
 }
 
-/* ── 当前话题标签（v0.8） ───────────────────────────── */
 
 /**
  * 把「语料里真实存在」的那批候选词还原成人能读的标签。
@@ -355,10 +276,6 @@ export function readableTopics(keywords, limit = 3, isPresent) {
   for (const [text, list] of groups) {
     list.sort((a, b) => (a.start - b.start) || (a.end - b.end))
 
-    // 滑动窗口：从每个还没被用掉的区间出发，尽量往后接**仍然与当前并集重叠**的区间，
-    // 一旦并集超过长度上限就停（后面只会更长）。
-    // 取其中**最长且在语料里真的出现过**的那一段；用掉它覆盖的区间，再处理下一个。
-    // 于是一句话里可以有多个标签（互不重叠），而不是只挑一个。
     const used = new Array(list.length).fill(false)
     for (let i = 0; i < list.length; i += 1) {
       if (used[i]) continue
@@ -403,61 +320,21 @@ export function readableTopics(keywords, limit = 3, isPresent) {
   return out
 }
 
-/* ── 文档打分（v0.6 换成 BM25） ─────────────────────── */
 
-/**
- * 字段权重。
- *
- * 沿用 v0.5.2 的比例（标题 > 摘要 > 正文）—— 这是已经对外解释过的产品决策，
- * 不是 v0.6 要改的东西；README 里那张表说的就是这三个数。
- */
 const FIELD_WEIGHTS = { title: 4, summary: 2, body: 1 }
 
-/**
- * 每个字段的长度归一化强度 `b`：`0` 是不归一化，`1` 是完全按长度归一化。
- *
- * 标题本来就短、长度差异小，过度归一化会惩罚「信息量大的长标题」，所以给小值；
- * 正文差异最大，用 BM25 的经典默认值 0.75。
- */
 const FIELD_B = { title: 0.3, summary: 0.5, body: 0.75 }
 
-/** BM25 的词频饱和系数（经典默认值）。 */
 const K1 = 1.2
 
-/**
- * 单词频上限。
- *
- * BM25 本身就会饱和（`k1` 越小饱和越快），所以封顶不是为了压制长文档，
- * 纯粹是为了给最坏情况（一个词在 2500 字里出现几百次）定一个成本上界。
- * 取 20 时，与不封顶的分数差已经可以忽略。
- */
 const TF_CAP = 20
 
-/** 参与打分的字段名。 */
 const FIELDS = ['title', 'summary', 'body']
 
-/** 新鲜度奖励的时间常数（7 天）。 */
 const FRESHNESS_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 
-/**
- * 查询侧相对权重的压缩指数：`qw(t) = (weight(t) / max(weight)) ^ QW_EXPONENT`。
- *
- * 候选分是 `出现次数 × 词长²`，尺度差得很远：一个 4 字英文词出现 10 次是 160 分，
- * 一个中文 2-gram 出现 5 次只有 20 分。直接用比例（指数 1）会让**最强的那一个词**
- * 压过其余所有词，于是「满篇项目名」的文档靠一个词就能霸榜。
- *
- * 实测（21 个用例）：指数 1 时高频词陷阱仍然失败；**≤ 0.25 时全部翻正**，
- * 而 top-1 / MRR 不变。取 0.25 —— 保留「越新 / 越长的词更重要」的**次序**，
- * 但把它的**幅度**压到不再压倒其他词。
- */
 const QW_EXPONENT = 0.25
 
-/**
- * 数一个词在文本里出现几次，最多 `TF_CAP` 次。
- * @param {string} hay - 小写后的可搜索文本
- * @param {string} needle - 关键词（小写）
- * @returns {number} 出现次数
- */
 function countOccurrences(hay, needle) {
   if (!hay || !needle) return 0
   let hits = 0
@@ -471,21 +348,6 @@ function countOccurrences(hay, needle) {
   return hits
 }
 
-/**
- * 给一批文档算相关度并按相关度重排（BM25 + 字段加权）。
- *
- * 每个文档需要 `haystack: { title, summary, body }`（都已小写）。
- * 文档侧不做分词 —— tf 用子串扫描数，长度用字符数，见文件头。
- *
- * @param {Array<object>} docs - 文档记录（含 haystack 与 mtimeMs）
- * @param {readonly {term: string, weight: number, spans?: Array<object>}[]} keywords - 关键词表
- * @param {number} now - 当前时间（epoch ms）
- * @returns {{docs: Array<object>, maxRaw: number, matched: string[], label: string[]}}
- *   带 `score` 的文档（相关度降序）；
- *   `matched` 是**语料里真实存在**的词，`label` 是给用户看的**可读**话题词
- *   （把命中词的原文区间合并后的结果，见 `readableTopics`）。
- *   调用方应该用 `label` 渲染「按「xxx」排序」。
- */
 export function rankByRelevance(docs, keywords, now) {
   if (keywords.length === 0) {
     return { docs: docs.map((doc) => ({ ...doc, score: 0 })), maxRaw: 0, matched: [], label: [] }
@@ -493,22 +355,17 @@ export function rankByRelevance(docs, keywords, now) {
 
   const maxWeight = keywords.reduce((max, k) => Math.max(max, k.weight), 0)
 
-  // 查询侧相对权重：保留「越新 / 越长的词越重要」这个既有语义，
-  // 但压缩幅度并去掉绝对尺度 —— 否则 raw 的量级会随对话长度漂移，
-  // 而且最强的那个词会压过其余所有词（见 QW_EXPONENT 的说明）。
   const qw = new Map(keywords.map((k) => {
     const ratio = maxWeight > 0 ? k.weight / maxWeight : 0
     return [k.term, Math.pow(ratio, QW_EXPONENT)]
   }))
 
-  /* ── 第 1 趟：tf、字段长度、文档频率 ───────────────── */
 
   const total = docs.length
   const df = new Map()
   const lens = { title: 0, summary: 0, body: 0 }
   const tfList = []
 
-  /** 每篇文档「哪些词命中了、命中在哪些字段」—— 供 Context Assembly 定性用，不参与 BM25。 */
   const termHits = []
 
   for (const doc of docs) {
@@ -516,12 +373,10 @@ export function rankByRelevance(docs, keywords, now) {
     const tf = { title: new Map(), summary: new Map(), body: new Map() }
     const len = { title: 0, summary: 0, body: 0 }
     const seen = new Set()
-    /** @type {Map<string, {title:boolean, summary:boolean, body:boolean, bodyTf:number}>} */
     const fields = new Map()
 
     for (const field of FIELDS) {
       const text = hay[field] || ''
-      // 长度代理：字段字符数。只要求与文档长度单调相关，不要求是「词数」。
       len[field] = text.length
       lens[field] += text.length
       for (const { term } of keywords) {
@@ -529,10 +384,6 @@ export function rankByRelevance(docs, keywords, now) {
         if (hits === 0) continue
         tf[field].set(term, hits)
         seen.add(term)
-        // 字段命中位图 + 正文字频。位图是**定性**的（命中在标题还是正文），
-        // bodyTf 用来区分「正文里真的在展开讲」与「正文里只提了一句」——
-        // v0.14 的 Context Assembly 靠它把「什么话题都提一句」的归档长文挡在
-        // Supporting 之外（见 `context.js` 的 `isDocHit` 说明）。
         let row = fields.get(term)
         if (row === undefined) {
           row = { title: false, summary: false, body: false, bodyTf: 0 }
@@ -543,8 +394,6 @@ export function rankByRelevance(docs, keywords, now) {
       }
     }
 
-    // df 是**文档级**的：一个词在这篇的任一字段出现过就算一次，
-    // 同一篇里两个字段都命中不能算两次。
     for (const term of seen) df.set(term, (df.get(term) || 0) + 1)
     tfList.push({ tf, len })
     termHits.push(fields)
@@ -555,16 +404,12 @@ export function rankByRelevance(docs, keywords, now) {
     avgdl[field] = total > 0 ? lens[field] / total : 0
   }
 
-  // 概率式 BM25 的 IDF：恒为正，不会出现负值把分数往下拉。
-  // 注意语料越小，df 的取值范围越窄 → IDF 的动态范围越窄 → 收益越小（但不会变坏）。
-  // 三五篇文档时它几乎不起作用，这是合理预期，不要宣传成「小项目也明显变准」。
   const idf = new Map()
   for (const { term } of keywords) {
     const d = df.get(term) || 0
     idf.set(term, d > 0 ? Math.log(1 + (total - d + 0.5) / (d + 0.5)) : 0)
   }
 
-  /* ── 第 2 趟：BM25 打分 ────────────────────────────── */
 
   const raws = docs.map((doc, index) => {
     const { tf, len } = tfList[index]
@@ -580,9 +425,6 @@ export function rankByRelevance(docs, keywords, now) {
       for (const field of FIELDS) {
         const freq = tf[field].get(term) || 0
         if (freq === 0) continue
-        // avgdl 为 0 说明这个字段在整个语料里都是空的（例如 kind=media 时
-        // 每篇的 summary/body 都为空）—— 此时不做长度归一化。
-        // 不短路的话这里会除零，NaN 会顺着 maxRaw 污染全部文档的分数。
         const norm = avgdl[field] > 0 ? len[field] / avgdl[field] : 0
         const denom = freq + K1 * (1 - FIELD_B[field] + FIELD_B[field] * norm)
         fieldSum += (FIELD_WEIGHTS[field] * freq * (K1 + 1)) / denom
@@ -591,7 +433,6 @@ export function rankByRelevance(docs, keywords, now) {
       if (fieldSum > 0) raw += weight * termIdf * fieldSum
     }
 
-    // 时间新鲜度只做 10% 的微调，主排序仍然是相关性
     const age = Math.max(0, now - (doc.mtimeMs || 0))
     const freshness = 1 - Math.min(1, age / FRESHNESS_WINDOW_MS)
     return raw * (1 + 0.1 * freshness)
@@ -601,7 +442,6 @@ export function rankByRelevance(docs, keywords, now) {
 
   const scored = docs.map((doc, index) => {
     const fields = termHits[index]
-    // 命中词按查询权重降序 —— 与 `matched` 同一口径（权重降序，其次按词的字典序稳定）。
     const matchedTerms = keywords
       .filter((k) => fields.has(k.term))
       .sort((a, b) => b.weight - a.weight || a.term.localeCompare(b.term))
@@ -614,31 +454,18 @@ export function rankByRelevance(docs, keywords, now) {
       ...doc,
       raw: raws[index],
       score: maxRaw > 0 ? Math.round((raws[index] / maxRaw) * 100) : 0,
-      // v0.14：上下文装配的输入。**不是新的打分** —— 只是把第 1 趟已经算过的
-      // 「谁命中了、命中在哪个字段」留下来，避免 context.js 再扫一遍语料。
-      // `publicDoc()` 会把它剥掉，不下发给浏览器。
       matchedTerms,
     }
   })
 
-  // ⚠️ 最后一个兜底键必须是 **doc 自己的**（`rel`），不能是「它在输入里的下标」——
-  // 后者只在同一份输入的排列下稳定，换个扫描顺序（`collectDocs` 按 mtime 倒序给出）
-  // 就会换序。v0.14 的 Context Pack 承诺「相同输入产出完全相同顺序」，
-  // 那要求排序与输入排列无关。
   scored.sort((a, b) => b.raw - a.raw || b.mtimeMs - a.mtimeMs
     || (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0))
 
-  // 语料里真实存在的词，按查询权重降序。
   const present = keywords
     .filter((k) => (df.get(k.term) || 0) > 0)
     .sort((a, b) => b.weight - a.weight)
   const matched = present.map((k) => k.term)
 
-  // 给「当前话题」用的**可读**标签：把命中词的原文区间合并，还原出真词。
-  // 合并结果还要**真的在语料里出现过**才认 —— 否则传递性合并会把整句串起来，
-  // 见 `readableTopics` 的说明。用不了 spans 时回落成 matched 本身。
-  // ⚠️ 语料的 haystack 是**已小写**的，而标签切的是**原文**（保留大小写）——
-  // 所以比对前必须把标签也小写，否则 `BM25` 这种永远匹配不上。
   const isPresent = (label) => {
     const needle = label.toLowerCase()
     return docs.some((doc) => {
@@ -655,12 +482,6 @@ export function rankByRelevance(docs, keywords, now) {
   return { docs: scored, maxRaw, matched, label }
 }
 
-/**
- * 从关键词表里挑一个给人看的「当前话题」标签。
- * @param {readonly (string|{term: string})[]} terms - 词，或含 `term` 的对象
- * @param {number} count - 取几个
- * @returns {string} 用「、」连接的标签，没有则空串
- */
 export function topicLabel(terms, count = 3) {
   const picked = terms
     .slice(0, count)

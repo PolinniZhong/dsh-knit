@@ -26,12 +26,9 @@ import {
   runEval, CASES, CODE_CASES, V019_MD_ONLY, V019_WITH_CODE, NOISE_RELS,
 } from '../test/eval/fixture.mjs'
 
-/* ── 语料构造 ───────────────────────────────────────── */
 
-/** 项目名 —— 在**每一篇**里都出现，所以 df 最高、IDF 最低。真实项目都这样。 */
 const PROJECT = 'Knit'
 
-/** 每条主题：一个真词 + 一段只有这篇才讲的正文。 */
 const TOPICS = [
   ['排序算法', '相关性打分用 BM25，引入 IDF 抑制高频词，加上长度归一化与 k1 饱和'],
   ['键盘导航', '方向键移动即预览，回车切换展开，Esc 收起，焦点环用中性描边'],
@@ -47,7 +44,6 @@ const TOPICS = [
   ['本地优先', '不调模型不联网，全部是确定性字符串运算，文档不出本机'],
 ]
 
-/** 填充文档里会掺进来的常见词（制造噪音，但都不指向任何一条主题）。 */
 const NOISE = [
   '这里记录一些零散的想法与待办事项，与当前话题没有直接关系',
   '这段是为了把文档撑长而写的填充内容，反复出现项目名与常见词',
@@ -55,13 +51,6 @@ const NOISE = [
   '时间地点人物都略去，只留下几句备忘',
 ]
 
-/**
- * 造一篇文档。
- * @param {string} rel - 相对路径
- * @param {string} title - 标题
- * @param {string} body - 正文
- * @returns {object} 文档记录（haystack 口径与宿主一致：整篇正文转小写）
- */
 function doc(rel, title, body) {
   return {
     rel,
@@ -74,17 +63,6 @@ function doc(rel, title, body) {
   }
 }
 
-/**
- * 造一个 N 篇规模的语料。
- *
- * 结构刻意做成**有干扰项**的：
- *   - 每篇都出现项目名（高 df，考验 IDF）
- *   - 每篇都很长（考验长度归一化）
- *   - 填充文档里**偶尔掺一次**主题词（这才是真正的陷阱：提了一句 ≠ 讲这件事）
- *
- * @param {number} n - 总篇数
- * @returns {{docs: object[], cases: Array<{query: string, want: string}>}} 语料与用例
- */
 export function buildCorpus(n) {
   const docs = []
   const cases = []
@@ -99,10 +77,6 @@ export function buildCorpus(n) {
     },
   })
 
-  // ① 主题文档：短、聚焦，只讲一件事，主题词出现 3 次。
-  //    文件名**一半描述性、一半看不出内容** —— 真实仓库两者都有
-  //    （`Knit_SDD-v0.6-相关性排序质量.md` vs `notes/2026-09-18.md`）。
-  //    把「文件名好不好使」这个变量分开，才能看清 Knit 到底解决了什么。
   TOPICS.forEach(([topic, detail], index) => {
     const descriptive = index % 2 === 0
     const rel = descriptive ? `docs/${topic}.md` : `notes/${20260901 + index}.md`
@@ -113,8 +87,6 @@ export function buildCorpus(n) {
     cases.push({ query: `${PROJECT} 的${topic}是怎么做的`, want: rel, descriptive })
   })
 
-  // ② 干扰文档：长，把**每一条主题各提 5 次**（像 CHANGELOG / 归档长文），
-  //    但哪一件事都没讲 —— 这是绝对计数法最容易栽的地方
   let i = 0
   while (docs.length < n) {
     const rel = `notes/filler-${i}.md`
@@ -135,29 +107,7 @@ export function buildCorpus(n) {
   return { docs, cases }
 }
 
-/* ── 三条路线 ───────────────────────────────────────── */
 
-/**
- * **基线：agent 自己会做的那种** —— 数查询词在整篇里出现了几次，按次数排。
- *
- * 与真机日志里看到的行为一致：`grep -c -E "词1|词2" 每个文件` 然后排序。
- * 没有 IDF、没有长度归一化、没有字段权重、不截断正文。
- *
- * @param {object[]} docs - 文档
- * @param {string[]} terms - 查询词
- * @returns {string[]} 排好序的 rel 列表
- */
-/**
- * **基线：agent 自己会做的那种** —— 数查询词在整篇里出现了几次，按次数排。
- *
- * 照抄真机日志里的行为：`grep -c -E "排序|BM25|相关度|相关性"`。
- * **注意它刻意不含项目名** —— 那是它自己挑的词，不是把抽出来的关键词全用上。
- * 所以这里把它排除项目名之后**剩下的**词给它，这是它应得的、不算放水。
- *
- * @param {object[]} docs - 文档
- * @param {string[]} terms - 查询词（调用方已排除项目名）
- * @returns {string[]} 排好序的 rel 列表
- */
 function rankByGrepCount(docs, terms) {
   const scored = docs.map((d) => {
     const hay = `${d.haystack.title} ${d.haystack.body}`
@@ -176,12 +126,6 @@ function rankByGrepCount(docs, terms) {
   return scored.sort((a, b) => b.hits - a.hits).map((d) => d.rel)
 }
 
-/**
- * 基线 2：只看**文件名**（很多 agent 会先 glob 文件名再挑）。
- * @param {object[]} docs - 文档
- * @param {string[]} terms - 查询词
- * @returns {string[]} 排好序的 rel 列表
- */
 function rankByFileName(docs, terms) {
   const scored = docs.map((d) => ({
     rel: d.rel,
@@ -190,19 +134,12 @@ function rankByFileName(docs, terms) {
   return scored.sort((a, b) => b.hits - a.hits).map((d) => d.rel)
 }
 
-/* ── 跑一轮 ─────────────────────────────────────────── */
 
-/**
- * 在给定规模上比较三条路线。
- * @param {number} n - 语料篇数
- * @returns {object} 每条路线的 top-1 / top-3 / MRR
- */
 export function runAt(n) {
   const { docs, cases } = buildCorpus(n)
   const NOW = 1_760_000_000_000
   const out = {}
   for (const name of ['Knit BM25', 'grep -c 计数', '只看文件名']) {
-    // 按「文件名是否描述内容」分两组统计
     const groups = { 全部: cases, 文件名说得清: cases.filter((c) => c.descriptive), 文件名看不出: cases.filter((c) => !c.descriptive) }
     const m = {}
     for (const [gname, list] of Object.entries(groups)) {
@@ -228,15 +165,7 @@ export function runAt(n) {
   return out
 }
 
-/* ── v0.19：代码上下文的两臂对比 ────────────────────── */
 
-/**
- * 同一个排序器、同一批用例，只差「语料里有没有代码」。
- *
- * 报四个数（需求 §37 §50）：Document Recall（加代码前后各一次）、
- * Code Recall、Overall MRR、Noise Rate。
- * @returns {object} 两臂的指标与代码用例的逐条名次
- */
 export function v019Report() {
   const docsMdOnly = runEval(extractKeywords, rankByRelevance, V019_MD_ONLY, CASES)
   const docsWithCode = runEval(extractKeywords, rankByRelevance, V019_WITH_CODE, CASES)
@@ -244,7 +173,6 @@ export function v019Report() {
   const codeWithCode = runEval(extractKeywords, rankByRelevance, V019_WITH_CODE, CODE_CASES)
   const mixed = runEval(extractKeywords, rankByRelevance, V019_WITH_CODE, [...CASES, ...CODE_CASES])
 
-  // 噪声率：代码用例里，top-1 落在噪声路径上的比例。
   const noiseHits = CODE_CASES.filter((c) => {
     const keywords = extractKeywords(c.messages, 30)
     const top = rankByRelevance(V019_WITH_CODE, keywords, 1_760_000_000_000).docs[0]
@@ -263,7 +191,6 @@ export function v019Report() {
   }
 }
 
-/* ── 主流程 ─────────────────────────────────────────── */
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const sizes = [20, 60, 180, 540]
@@ -285,7 +212,6 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     console.log('')
   }
 
-  /* v0.19：代码上下文。 */
   const v = v019Report()
   console.log('── v0.19 Code Context ' + '─'.repeat(44))
   console.log('同一批用例、同一个排序器，唯一变量是语料里有没有代码：')
