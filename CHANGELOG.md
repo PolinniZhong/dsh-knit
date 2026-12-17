@@ -43,6 +43,12 @@
   以及全部 CSS 模板串内注释、YAML 注释与混行注释；只删注释，不改任何代码 token。
   `npm test` 946/946、`build:client:check` ✓、`code-budget` ✓、token 等价与纯删除 diff 通过。
 
+### 发布记录
+
+- ✅ **已发布（2026-12-18）**：轻量 tag `v0.29.0` = 提交 `05a4aa4b9fccf3ae885adaacf682e7d089e62d07`（与 registry 的 `gitHead` 逐字相同）；OIDC run `50098256401`，**ref 是 `v0.29.0`** ⇒ tag/版本对齐守卫**真跑了**；**attempt 1 一次通过**。
+- registry：`latest` = `0.29.0`，共 **27** 个版本；`dist.shasum` = `cbac7a7dc4c9054ab6b5d7d3d0f8e0f4a1f448a0`，`fileCount` **72**，`unpackedSize` **2 017 667 B**（与本机 `npm pack` 基线**逐项相同**）；带签名 provenance（`search.sigstore.dev` logIndex `4450670862`）。
+- ⚠️ 直查 tarball 约 **6 分钟**后才 200（期间 16 次 404、latest 仍 0.28.0）—— 与 v0.27.0 / v0.28.0 的传播滞后一致。
+
 ## [0.28.0] - 2026-11-20
 
 ### 新增
