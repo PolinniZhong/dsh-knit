@@ -11,6 +11,9 @@ import {
   createAttachmentStore, isAttachmentId, objectPath, attachmentsRoot, dropSaved, MAX_ATTACHMENT_BYTES,
 } from './attachments.js'
 import {
+  createDeliverableStore, MAX_DELIVERABLE_SESSIONS, MAX_DELIVERABLES_PER_SESSION,
+} from './deliverables.js'
+import {
   createControlRegistry, applyPinOverride, excludedSet, sharedControlRegistry,
   CONTROL_ACTIONS,
 } from './control.js'
@@ -1775,6 +1778,79 @@ const feedbackStore = createStore()
 
 const attachmentStore = createAttachmentStore()
 
+const deliverableStore = createDeliverableStore()
+
+const deliverablesBackfilled = new Set()
+
+function backfillDeliverables(session, sessionId) {
+  if (!sessionId || deliverablesBackfilled.has(sessionId)) return
+  if (!session || session.id !== sessionId) return
+  deliverablesBackfilled.add(sessionId)
+  while (deliverablesBackfilled.size > MAX_DELIVERABLE_SESSIONS) {
+    deliverablesBackfilled.delete(deliverablesBackfilled.values().next().value)
+  }
+  try {
+    if (typeof session.snapshotEvents !== 'function') return
+    const rawRoot = rootOfSession(session)
+    const root = hostPathOf(rawRoot)
+    for (const event of (session.snapshotEvents() || [])) deliverableStore.note(sessionId, event, root, rawRoot)
+  } catch { /* 回填失败 = Local 少列几条历史交付，不影响 Global / 面板 */ }
+}
+
+export function resetDeliverables() {
+  deliverableStore.reset()
+  deliverablesBackfilled.clear()
+}
+
+/**
+ * Local scope: list only files THIS session explicitly delivered via present.
+ * Metadata comes from the session's deliverable events; disk is touched only
+ * to drop missing files and obtain current stat facts. No directory scan.
+ */
+export async function localDeliverablesPayload(root, session, sessionId, limit = MAX_DELIVERABLES_PER_SESSION) {
+  const hostRoot = hostPathOf(root)
+  backfillDeliverables(session, sessionId)
+  const sorted = deliverableStore.list(sessionId).slice().sort((a, b) => (b.time - a.time) || (b.seq - a.seq) || a.rel.localeCompare(b.rel))
+  const docs = []
+  for (const item of sorted) {
+    try {
+      const abs = resolve(hostRoot, item.rel)
+      const st = await stat(abs)
+      if (!st.isFile()) continue
+      const info = classifyFile(item.rel)
+      const name = item.rel.split('/').pop() || item.rel
+      docs.push({
+        rel: item.rel,
+        path: abs,
+        name,
+        title: name,
+        kind: info.kind === KIND_IGNORED ? KIND_DOCUMENT : info.kind,
+        language: info.language,
+        previewableByKnit: info.previewable,
+        summary: item.description || '',
+        description: item.description || '',
+        size: st.size,
+        mtimeMs: Number.isFinite(st.mtimeMs) ? st.mtimeMs : item.time,
+        presentedAt: item.time,
+        turn: item.turn,
+        score: null,
+      })
+    } catch { /* 已删除 / 不可访问的交付不列出 */ }
+  }
+  const max = Math.min(Math.max(Number(limit) || MAX_DELIVERABLES_PER_SESSION, 1), MAX_DELIVERABLES_PER_SESSION)
+  return {
+    ok: true,
+    scope: 'local',
+    root,
+    hostRoot,
+    sessionId,
+    mode: 'deliverables',
+    total: docs.length,
+    truncated: docs.length > max,
+    docs: docs.slice(0, max),
+  }
+}
+
 const attachmentBackfilled = new Set()
 
 function backfillAttachments(session, sessionId) {
@@ -1836,6 +1912,10 @@ function onSessionEvent(session, event) {
     const sessionId = session && typeof session.id === 'string' ? session.id : ''
     if (!sessionId || !event) return
     attachmentStore.note(sessionId, event)
+    {
+      const rawRoot = rootOfSession(session)
+      deliverableStore.note(sessionId, event, hostPathOf(rawRoot), rawRoot)
+    }
     if (!isAudited(feedbackStore, sessionId)) return
     const root = rootOfSession(session)
     ingestEvents(feedbackStore, sessionId, [event], {
@@ -2046,6 +2126,13 @@ export function apply(ctx) {
           })
           return
         }
+        if (url.pathname === `${ROUTE_PREFIX}/api/local`) {
+          const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || MAX_DELIVERABLES_PER_SESSION, 1), MAX_DELIVERABLES_PER_SESSION)
+          const payload = await localDeliverablesPayload(root, sessionOf(webCtx, sessionId), sessionId, limit)
+          sendJson(res, 200, payload)
+          return
+        }
+
         if (url.pathname === `${ROUTE_PREFIX}/api/recent`) {
           const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 20, 1), 100)
           const sort = url.searchParams.get('sort') === 'relevance' ? 'relevance' : 'time'
@@ -2233,7 +2320,7 @@ export function apply(ctx) {
 
     webCtx.effect(() => {
       const unregister = webCtx.webServer.register({ kind: 'prefix', path: ROUTE_PREFIX, handler })
-      console.log(`[${name}] route ready: ${ROUTE_PREFIX}/api/recent, ${ROUTE_PREFIX}/api/doc, ${ROUTE_PREFIX}/api/raw, ${ROUTE_PREFIX}/api/links, ${ROUTE_PREFIX}/api/context, ${ROUTE_PREFIX}/api/status, ${ROUTE_PREFIX}/api/diff, ${ROUTE_PREFIX}/api/changes, ${ROUTE_PREFIX}/api/attachments, ${ROUTE_PREFIX}/api/attachment, ${ROUTE_PREFIX}/api/control (POST)`)
+      console.log(`[${name}] route ready: ${ROUTE_PREFIX}/api/recent, ${ROUTE_PREFIX}/api/local, ${ROUTE_PREFIX}/api/doc, ${ROUTE_PREFIX}/api/raw, ${ROUTE_PREFIX}/api/links, ${ROUTE_PREFIX}/api/context, ${ROUTE_PREFIX}/api/status, ${ROUTE_PREFIX}/api/diff, ${ROUTE_PREFIX}/api/changes, ${ROUTE_PREFIX}/api/attachments, ${ROUTE_PREFIX}/api/attachment, ${ROUTE_PREFIX}/api/control (POST)`)
       return () => unregister()
     }, 'dsh-knit: host route')
   })

@@ -22,6 +22,16 @@ window.__ModuleLoader__.load({
       'count.media': '{n} 个媒体',
       'count.media.filtered': '{hit} / {total} 个媒体',
       'count.changes': '{n} 个变更文件',
+      'count.local': '{n} 个交付文档',
+      'scope.title': '切换浏览范围',
+      'scope.global': '全局',
+      'scope.local': '本会话',
+      'scope.globalTitle': '全局：扫描整个工作区的文档、代码与媒体（Knit 原有模式）',
+      'scope.localTitle': '本会话：只列出当前会话 {session} 通过 present 交付的文件，点击直接用原生预览打开',
+      'list.loadingLocal': '正在读取本会话的交付记录…',
+      'list.emptyLocal': '本会话还没有明确的交付文档。让助手保存文件并调用 present 后，会列在这里。',
+      'list.emptyLocalHint': '这是当前会话的交付清单，不是整个工作区扫描。',
+
       'count.changes.filtered': '{hit} / {total} 个变更文件',
       'action.refresh': '刷新',
       'path.openTitle': '在文件管理器中打开',
@@ -348,6 +358,16 @@ window.__ModuleLoader__.load({
       'count.media': '{n} media',
       'count.media.filtered': '{hit} / {total} media',
       'count.changes': '{n} changed files',
+      'count.local': '{n} delivered files',
+      'scope.title': 'Switch browsing scope',
+      'scope.global': 'Global',
+      'scope.local': 'This session',
+      'scope.globalTitle': 'Global: scan documents, code and media across the current workspace (original Knit behavior)',
+      'scope.localTitle': 'This session: list only files explicitly delivered with present in session {session}; click to open directly in the native preview',
+      'list.loadingLocal': 'Loading this session’s delivered documents…',
+      'list.emptyLocal': 'No explicitly delivered documents in this session yet. Ask the assistant to save a file and call present; it will appear here.',
+      'list.emptyLocalHint': 'This is the current session delivery list, not a workspace-wide scan.',
+
       'count.changes.filtered': '{hit} / {total} changed files',
       'action.refresh': 'Refresh',
       'path.openTitle': 'Open in file manager',
@@ -732,6 +752,7 @@ window.__ModuleLoader__.load({
     const BS_TAB_ID = 'knit:recent'
 
     const LIST_API = '/knit/api/recent'
+    const LOCAL_API = '/knit/api/local'
     const CHANGES_API = '/knit/api/changes'
     const STATUS_API = '/knit/api/status'
     const DIFF_API = '/knit/api/diff'
@@ -751,6 +772,7 @@ window.__ModuleLoader__.load({
     const PEEK_LIMIT = 5
 
     const SORT_KEY = 'dsh-knit:sort'
+    const SCOPE_KEY = 'dsh-knit:scope'
     const RATIO_KEY = 'dsh-knit:preview-ratio'
     const KIND_KEY = 'dsh-knit:kind'
     const USAGE_KEY = 'dsh-knit:usage'
@@ -758,6 +780,9 @@ window.__ModuleLoader__.load({
     const RETRIEVAL_KEY = 'dsh-knit:retrieval'
     const CHANGES_KEY = 'dsh-knit:changes'
     const SEMANTIC_API = '/knit/api/semantic'
+
+    const SCOPE_GLOBAL = 'global'
+    const SCOPE_LOCAL = 'local'
 
     const KIND_DOC = 'doc'
     const KIND_CODE = 'code'
@@ -1493,6 +1518,17 @@ body[data-ds-dark-theme] .knit-root{
 .knit-seg-btn:hover{background:var(--knit-hover-bg,rgba(255,255,255,.03))}
 .knit-seg-btn.active{background:var(--knit-active-bg,rgba(255,255,255,.085));
   color:var(--dsw-alias-label-primary,#e8eaed);font-weight:600}
+/* Local scope: Global (workspace scan) vs This session (explicit present records). */
+.knit-scope{display:inline-flex;flex:none;border-radius:10px;overflow:hidden;
+  border:0.5px solid var(--dsw-alias-border-l3,rgba(255,255,255,.12))}
+.knit-scope-btn{height:28px;padding:0 12px;cursor:pointer;font-size:13px;font-weight:400;
+  border:none;background:transparent;color:var(--dsw-alias-label-secondary,#9aa0a6);
+  transition:background .16s ease,color .16s ease;font-family:inherit}
+.knit-scope-btn + .knit-scope-btn{border-left:0.5px solid var(--dsw-alias-border-l3,rgba(255,255,255,.12))}
+.knit-scope-btn:hover{background:var(--knit-hover-bg,rgba(255,255,255,.03))}
+.knit-scope-btn.active{background:var(--knit-active-bg,rgba(255,255,255,.085));
+  color:var(--dsw-alias-label-primary,#e8eaed);font-weight:600}
+.knit-scope-btn:focus-visible{outline:2px solid var(--knit-accent);outline-offset:-2px}
 /* 搜索框在工具栏**尾部**（用户规格 §二.3：搜索是对当前列表的进一步过滤，放最右符合
    工具栏惯例）。flex-basis 180px + grow ⇒ 常规面板里就是 180–240px 并贴住右边；
    max-width 240px 封顶之后剩下的空间交给 margin-left:auto（否则它会一路长到面板边缘）。
@@ -2563,7 +2599,7 @@ video.knit-preview-media{width:100%;background:#000}
 
     function readKindPref() {
       const v = readPref(KIND_KEY)
-      return v === KIND_MEDIA || v === KIND_CODE || v === KIND_CHANGES ? v : KIND_DOC
+      return v === KIND_MEDIA || v === KIND_CODE || v === KIND_CHANGES || v === SCOPE_LOCAL ? v : KIND_DOC
     }
 
     function readUsagePref() {
@@ -4198,7 +4234,10 @@ video.knit-preview-media{width:100%;background:#000}
         return () => observer.disconnect()
       }, [])
 
-      const effectiveSort = kind === KIND_MEDIA || kind === KIND_CHANGES ? 'time' : sort
+      // Local is a separate browsing scope stored alongside the preferred Global kind.
+      // Keeping it in the existing kind state preserves the component's hook order.
+      const localMode = kind === SCOPE_LOCAL
+      const effectiveSort = localMode ? 'time' : (kind === KIND_MEDIA || kind === KIND_CHANGES ? 'time' : sort)
 
       const load = React.useCallback(async (alive) => {
         const live = () => typeof alive !== 'function' || alive()
@@ -4208,6 +4247,33 @@ video.knit-preview-media{width:100%;background:#000}
           return
         }
         try {
+          if (localMode) {
+            const res = await fetch(`${LOCAL_API}?sessionId=${encodeURIComponent(sessionId)}&limit=200`, { headers: { accept: 'application/json' }, cache: 'no-store' })
+            const data = await res.json()
+            if (!live()) return
+            if (data && data.ok) {
+              const docs = (Array.isArray(data.docs) ? data.docs : []).map((doc) => {
+                const rel = String(doc.rel || '')
+                const parent = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : ''
+                return {
+                  ...doc,
+                  title: doc.title || doc.name || rel,
+                  name: doc.name || rel,
+                  summary: doc.description || (parent ? `${parent}/` : './'),
+                  score: null,
+                }
+              })
+              const sig = JSON.stringify(data)
+              setState((prev) => (prev.status === 'ready' && prev.sig === sig ? prev : {
+                status: 'ready', docs, root: data.root || '', hostRoot: data.hostRoot || data.root || '',
+                total: Number.isFinite(data.total) ? data.total : docs.length, error: '', mode: 'time',
+                context: null, usage: null, control: null, semantic: null, sig,
+              }))
+            } else {
+              setState({ status: 'error', docs: [], root: '', total: 0, error: hostMessage(data), mode: 'time', context: null, usage: null })
+            }
+            return
+          }
           const url = `${LIST_API}?sessionId=${encodeURIComponent(sessionId)}&limit=40&sort=${effectiveSort}&kind=${kind}&retrieval=${effectiveSort === 'relevance' && retrieval === 'hybrid' ? 'hybrid' : 'lexical'}${usageOn ? '&usage=1' : ''}`
           const res = await fetch(url, { headers: { accept: 'application/json' }, cache: 'no-store' })
           const data = await res.json()
@@ -4273,7 +4339,7 @@ video.knit-preview-media{width:100%;background:#000}
         }
         const now = Date.now()
         bumpTick((prev) => (Math.floor(now / 60000) === Math.floor(prev / 60000) ? prev : now))
-      }, [sessionId, sort, kind, usageOn, retrieval, changesOn])
+      }, [sessionId, sort, kind, usageOn, retrieval, changesOn, localMode])
 
       React.useEffect(() => {
         if (visible === false) return undefined
@@ -4349,7 +4415,7 @@ video.knit-preview-media{width:100%;background:#000}
           renderEntry(doc, numbers ? numbers.get(doc.rel) || 0 : 0, Boolean(primary), mark, withLife))
       }
 
-      const relevance = state.mode === 'relevance' && kind !== KIND_CHANGES
+      const relevance = !localMode && state.mode === 'relevance' && kind !== KIND_CHANGES
       const filtering = query.trim().length > 0
 
       const contextBody = (view) => view.sections.map((section) => h('div', {
@@ -4629,14 +4695,14 @@ video.knit-preview-media{width:100%;background:#000}
         const index = navDocs.findIndex((doc) => doc.rel === cursor)
         const last = navDocs.length - 1
 
-        const navColumns = kind === KIND_MEDIA ? mediaLayout.columns : 1
+        const navColumns = !localMode && kind === KIND_MEDIA ? mediaLayout.columns : 1
         const target = nextIndexFor(index, event.key, navDocs.length, navColumns)
         if (target >= 0) {
           event.preventDefault()
           const doc = navDocs[target]
           if (doc) {
             setCursor(doc.rel)
-            if (kind !== KIND_MEDIA) openPreview(doc)
+            if (!localMode && kind !== KIND_MEDIA) openPreview(doc)
           }
           return
         }
@@ -4644,7 +4710,10 @@ video.knit-preview-media{width:100%;background:#000}
           event.preventDefault()
           const doc = navDocs.find((d) => d.rel === cursor) || navDocs[0]
           if (doc) {
-            if (kind === KIND_MEDIA && doc.kind === 'image') lightboxOpen(doc)
+            if (localMode) {
+              if (typeof openInTab === 'function') setNotice(openInTab(doc) || '')
+              else setNotice(t('error.noHostTab'))
+            } else if (kind === KIND_MEDIA && doc.kind === 'image') lightboxOpen(doc)
             else togglePreview(doc)
           }
           return
@@ -4654,7 +4723,7 @@ video.knit-preview-media{width:100%;background:#000}
           if (fullscreen) setFullscreen(false)
           else closePreview()
         }
-      }, [cursor, fullscreen, kind, query, state.docs, mediaDocs, visibleDocs, contextView, mediaLayout.columns, openPreview, togglePreview, closePreview, lightboxOpen])
+      }, [cursor, fullscreen, kind, query, state.docs, mediaDocs, visibleDocs, contextView, mediaLayout.columns, openPreview, togglePreview, closePreview, lightboxOpen, localMode, openInTab])
 
       const onResizeStart = React.useCallback((event) => {
         if (typeof window === 'undefined' || !event || typeof event.preventDefault !== 'function') return
@@ -4805,6 +4874,17 @@ video.knit-preview-media{width:100%;background:#000}
         setSort(value)
       }, [])
 
+      const pickScope = React.useCallback((value) => {
+        const next = value === SCOPE_LOCAL ? SCOPE_LOCAL : KIND_DOC
+        if (next === kind) return
+        writePref(KIND_KEY, next)
+        writePref(SCOPE_KEY, value === SCOPE_LOCAL ? SCOPE_LOCAL : SCOPE_GLOBAL)
+        setKind(next)
+        setNotice('')
+        setPreview(null)
+        setFullscreen(false)
+      }, [kind])
+
       const srcFor = React.useCallback(
         (doc) => (doc.attachmentId ? attachmentUrl(sessionId, doc.attachmentId) : mediaUrl(sessionId, doc.rel)),
         [sessionId],
@@ -4953,9 +5033,10 @@ video.knit-preview-media{width:100%;background:#000}
         return () => observer.disconnect()
       }, [])
       const motionOn = motionAllowed()
-      const motionView = `${kind}|${state.mode}|${query.trim()}`
+      const motionView = `${localMode ? 'local' : 'global'}|${localMode ? 'local' : kind}|${state.mode}|${query.trim()}`
       const motionRows = (() => {
         if (state.status === 'error' || state.docs.length === 0 || visibleDocs.length === 0) return []
+        if (localMode) return visibleDocs.map((doc, index) => ({ rel: doc.rel, tierKey: MOTION_TIER_FLAT, index, doc }))
         if (kind === KIND_MEDIA) return []   // 媒体格子不参与：网格里收起高度没有意义
         if (kind === KIND_CHANGES) return []  // 变更档：列表每次刷新可能整批换，别让整屏飞
         if (contextView) {
@@ -5055,12 +5136,14 @@ video.knit-preview-media{width:100%;background:#000}
           active: Boolean(preview && preview.rel === doc.rel),
           cursor: doc.rel === cursor,
           optionId: docOptionId(doc),
-          onSelect: doc.change ? () => openDiff(doc) : togglePreview,
-          onOpenTab: doc.change ? () => openDiff(doc) : onOpenTab,
+          onSelect: localMode
+            ? () => { setCursor(doc.rel); onOpenTab(doc) }
+            : (doc.change ? () => openDiff(doc) : togglePreview),
+          onOpenTab: localMode ? onOpenTab : (doc.change ? () => openDiff(doc) : onOpenTab),
           passage: firstMatchOf(doc),
           onPassage: openPassage,
         }
-        if (isMedia(doc)) {
+        if (isMedia(doc) && !localMode) {
           return h(MediaCard, {
             ...common,
             onSelect: () => setCursor(doc.rel),
@@ -5100,7 +5183,9 @@ video.knit-preview-media{width:100%;background:#000}
           leaving: Boolean(doc.knitLeaving) })
       }
 
-      const emptyText = kind === KIND_CHANGES
+      const emptyText = localMode
+        ? t('list.emptyLocal')
+        : kind === KIND_CHANGES
         ? t('list.emptyChanges')
         : kind === KIND_MEDIA
           ? t('list.emptyMedia')
@@ -5122,21 +5207,36 @@ video.knit-preview-media{width:100%;background:#000}
         }
         return docsGrid(changeDocs)
       }
-      const listBody = () => (kind === KIND_CHANGES
-        ? changesListBody()
-        : state.status === 'loading' && state.docs.length === 0
-        ? h('div', { className: 'knit-msg' }, t('list.scanning'))
-        : state.status === 'error'
-          ? h('div', { className: 'knit-msg' }, t('list.failed', { error: state.error }), h('br'), t('list.failedHint'))
-          : state.docs.length === 0
-            ? h('div', { className: 'knit-msg' }, emptyText)
-            : visibleDocs.length === 0
-              ? h('div', { className: 'knit-msg' }, t('list.noMatch', { query: query.trim() }))
-              : kind === KIND_MEDIA
-                ? mediaGrid(mediaVisibleDocs())
-                : contextView
-                  ? contextBody(contextView)
-                  : docsGrid(withGhosts(MOTION_TIER_FLAT, visibleDocs)))
+      const listBody = () => {
+        if (localMode) {
+          if (state.status === 'loading' && state.docs.length === 0) {
+            return h('div', { className: 'knit-msg' }, t('list.loadingLocal'))
+          }
+          if (state.status === 'error') {
+            return h('div', { className: 'knit-msg' }, t('list.failed', { error: state.error }), h('br'), t('list.failedHint'))
+          }
+          if (state.docs.length === 0) {
+            return h('div', { className: 'knit-msg' }, t('list.emptyLocal'), h('br'), t('list.emptyLocalHint'))
+          }
+          if (visibleDocs.length === 0) return h('div', { className: 'knit-msg' }, t('list.noMatch', { query: query.trim() }))
+          return docsGrid(withGhosts(MOTION_TIER_FLAT, visibleDocs))
+        }
+        return (kind === KIND_CHANGES
+          ? changesListBody()
+          : state.status === 'loading' && state.docs.length === 0
+          ? h('div', { className: 'knit-msg' }, t('list.scanning'))
+          : state.status === 'error'
+            ? h('div', { className: 'knit-msg' }, t('list.failed', { error: state.error }), h('br'), t('list.failedHint'))
+            : state.docs.length === 0
+              ? h('div', { className: 'knit-msg' }, emptyText)
+              : visibleDocs.length === 0
+                ? h('div', { className: 'knit-msg' }, t('list.noMatch', { query: query.trim() }))
+                : kind === KIND_MEDIA
+                  ? mediaGrid(mediaVisibleDocs())
+                  : contextView
+                    ? contextBody(contextView)
+                    : docsGrid(withGhosts(MOTION_TIER_FLAT, visibleDocs)))
+      }
 
 
 
@@ -5317,15 +5417,17 @@ video.knit-preview-media{width:100%;background:#000}
         lensOpen ? h('div', { className: 'knit-lens-body' },
           coverageNode, recentNode, outsideNode, deltaNode) : null)
 
-      const countKey = kind === KIND_CHANGES
+      const countKey = localMode
+        ? 'count.local'
+        : kind === KIND_CHANGES
         ? (filtering ? 'count.changes.filtered' : 'count.changes')
         : kind === KIND_MEDIA
           ? (filtering ? 'count.media.filtered' : 'count.media')
           : kind === KIND_CODE
             ? (filtering ? 'count.code.filtered' : 'count.code')
             : (filtering ? 'count.filtered' : 'count')
-      const countTotal = kind === KIND_CHANGES ? changeView.filesTotal : state.total
-      const countVisible = kind === KIND_CHANGES ? changeDocs.length : visibleDocs.length
+      const countTotal = localMode ? state.total : (kind === KIND_CHANGES ? changeView.filesTotal : state.total)
+      const countVisible = localMode ? visibleDocs.length : (kind === KIND_CHANGES ? changeDocs.length : visibleDocs.length)
       const countText = filtering
         ? `${countVisible} / ${countTotal}`
         : String(countTotal ?? 0)
@@ -5360,7 +5462,7 @@ video.knit-preview-media{width:100%;background:#000}
         ? t(semanticReasonKey(semInfo.reason))
         : t('sem.unsupported')
 
-      const showRetrieval = sort === 'relevance' && kind !== KIND_CHANGES
+      const showRetrieval = !localMode && sort === 'relevance' && kind !== KIND_CHANGES
       const semReason = semInfo && typeof semInfo.reason === 'string' ? semInfo.reason : null
       const semStateText = !semOn
         ? t('sem.state.lexical')
@@ -5921,7 +6023,7 @@ video.knit-preview-media{width:100%;background:#000}
         : null
 
       React.useEffect(() => {
-        if (visible === false || kind !== KIND_CHANGES) return undefined
+        if (visible === false || localMode || kind !== KIND_CHANGES) return undefined
         let alive = true
         let timer = null
         const run = async () => {
@@ -5949,7 +6051,7 @@ video.knit-preview-media{width:100%;background:#000}
         const loop = async () => { await run(); if (alive) timer = setTimeout(loop, POLL_MS) }
         loop()
         return () => { alive = false; if (timer) clearTimeout(timer) }
-      }, [visible, kind, sessionId])
+      }, [visible, kind, sessionId, localMode])
 
       const lightboxContent = lightboxDoc
         ? h('div', {
@@ -6287,7 +6389,7 @@ video.knit-preview-media{width:100%;background:#000}
           },
         }, state.root || '—'),
         h('div', { className: 'knit-count', title: countTitle }, countText),
-        h('button', {
+        localMode ? null : h('button', {
           type: 'button',
           className: `knit-btn${usageOn ? ' active' : ''}`,
           'aria-pressed': usageOn,
@@ -6296,27 +6398,38 @@ video.knit-preview-media{width:100%;background:#000}
         }, t('usage.toggle')),
         h('button', { className: 'knit-btn', onClick: load, title: t('action.refreshNow') }, t('action.refresh'))),
       h('div', { className: 'knit-bar' },
-        h('div', { className: 'knit-seg' },
+        h('div', { className: 'knit-scope', role: 'group', 'aria-label': t('scope.title') },
+          [[SCOPE_GLOBAL, 'scope.global', t('scope.globalTitle')],
+            [SCOPE_LOCAL, 'scope.local', t('scope.localTitle', { session: sessionId || '—' })]].map(([value, labelKey, title]) =>
+            h('button', {
+              type: 'button',
+              key: value,
+              className: 'knit-scope-btn' + ((localMode ? SCOPE_LOCAL : SCOPE_GLOBAL) === value ? ' active' : ''),
+              'aria-pressed': (localMode ? SCOPE_LOCAL : SCOPE_GLOBAL) === value,
+              title,
+              onClick: () => pickScope(value),
+            }, t(labelKey)))),
+        localMode ? null : h('div', { className: 'knit-seg' },
           h('button', {
-            className: `knit-seg-btn${effectiveSort === 'relevance' ? ' active' : ''}`,
+            className: 'knit-seg-btn' + (effectiveSort === 'relevance' ? ' active' : ''),
             onClick: () => pickSort('relevance'),
             disabled: kind === KIND_MEDIA || kind === KIND_CHANGES,
             title: kind === KIND_CHANGES ? t('sort.changesTitle') : (kind === KIND_MEDIA ? t('sort.mediaTimeTitle') : t('sort.relevanceTitle')),
           }, t('sort.relevance')),
           h('button', {
-            className: `knit-seg-btn${effectiveSort === 'time' ? ' active' : ''}`,
+            className: 'knit-seg-btn' + (effectiveSort === 'time' ? ' active' : ''),
             onClick: () => pickSort('time'),
             disabled: kind === KIND_MEDIA || kind === KIND_CHANGES,
             title: kind === KIND_CHANGES ? t('sort.changesTitle') : (kind === KIND_MEDIA ? t('sort.mediaTimeTitle') : t('sort.timeTitle')),
           }, t('sort.time'))),
-        h('div', { className: 'knit-types', role: 'tablist', 'aria-label': t('kind.title') },
+        localMode ? null : h('div', { className: 'knit-types', role: 'tablist', 'aria-label': t('kind.title') },
           [[KIND_DOC, 'kind.doc'], [KIND_CODE, 'kind.code'], [KIND_MEDIA, 'kind.media'], [KIND_CHANGES, 'kind.changes']].map(([value, labelKey]) =>
             h('button', {
               type: 'button',
               key: value,
               role: 'tab',
               'aria-selected': kind === value,
-              className: `knit-type-btn${kind === value ? ' active' : ''}`,
+              className: 'knit-type-btn' + (kind === value ? ' active' : ''),
               title: t('kind.title'),
               onClick: () => pickKind(value),
             }, t(labelKey)))),
@@ -6345,7 +6458,7 @@ video.knit-preview-media{width:100%;background:#000}
           onClick: () => act('restore', excludedList[0].rel),
         }, t('control.restore'))) : null,
       notice ? h('div', { className: 'knit-notice' }, notice) : null,
-      usageOn && kind !== KIND_CHANGES ? lensNode : null,
+      !localMode && usageOn && kind !== KIND_CHANGES ? lensNode : null,
       (lightboxDoc && lightboxDock
         ? h('div', { className: 'knit-canvas' }, lightboxContent)
         : (() => {
@@ -6366,7 +6479,7 @@ video.knit-preview-media{width:100%;background:#000}
         }, listBody())
         return listNode
       })()),
-      preview && !(lightboxDoc && lightboxDock) ? h(PreviewPanel, {
+      !localMode && preview && !(lightboxDoc && lightboxDock) ? h(PreviewPanel, {
         preview,
         pathImages,
         fullscreen,

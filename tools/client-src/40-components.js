@@ -34,7 +34,7 @@
 
     function readKindPref() {
       const v = readPref(KIND_KEY)
-      return v === KIND_MEDIA || v === KIND_CODE || v === KIND_CHANGES ? v : KIND_DOC
+      return v === KIND_MEDIA || v === KIND_CODE || v === KIND_CHANGES || v === SCOPE_LOCAL ? v : KIND_DOC
     }
 
     function readUsagePref() {

@@ -28,6 +28,7 @@
     const BS_TAB_ID = 'knit:recent'
 
     const LIST_API = '/knit/api/recent'
+    const LOCAL_API = '/knit/api/local'
     const CHANGES_API = '/knit/api/changes'
     const STATUS_API = '/knit/api/status'
     const DIFF_API = '/knit/api/diff'
@@ -47,6 +48,7 @@
     const PEEK_LIMIT = 5
 
     const SORT_KEY = 'dsh-knit:sort'
+    const SCOPE_KEY = 'dsh-knit:scope'
     const RATIO_KEY = 'dsh-knit:preview-ratio'
     const KIND_KEY = 'dsh-knit:kind'
     const USAGE_KEY = 'dsh-knit:usage'
@@ -54,6 +56,9 @@
     const RETRIEVAL_KEY = 'dsh-knit:retrieval'
     const CHANGES_KEY = 'dsh-knit:changes'
     const SEMANTIC_API = '/knit/api/semantic'
+
+    const SCOPE_GLOBAL = 'global'
+    const SCOPE_LOCAL = 'local'
 
     const KIND_DOC = 'doc'
     const KIND_CODE = 'code'
