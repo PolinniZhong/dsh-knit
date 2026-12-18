@@ -119,6 +119,17 @@ body[data-ds-dark-theme] .knit-root{
 .knit-seg-btn:hover{background:var(--knit-hover-bg,rgba(255,255,255,.03))}
 .knit-seg-btn.active{background:var(--knit-active-bg,rgba(255,255,255,.085));
   color:var(--dsw-alias-label-primary,#e8eaed);font-weight:600}
+/* Local scope: Global (workspace scan) vs This session (explicit present records). */
+.knit-scope{display:inline-flex;flex:none;border-radius:10px;overflow:hidden;
+  border:0.5px solid var(--dsw-alias-border-l3,rgba(255,255,255,.12))}
+.knit-scope-btn{height:28px;padding:0 12px;cursor:pointer;font-size:13px;font-weight:400;
+  border:none;background:transparent;color:var(--dsw-alias-label-secondary,#9aa0a6);
+  transition:background .16s ease,color .16s ease;font-family:inherit}
+.knit-scope-btn + .knit-scope-btn{border-left:0.5px solid var(--dsw-alias-border-l3,rgba(255,255,255,.12))}
+.knit-scope-btn:hover{background:var(--knit-hover-bg,rgba(255,255,255,.03))}
+.knit-scope-btn.active{background:var(--knit-active-bg,rgba(255,255,255,.085));
+  color:var(--dsw-alias-label-primary,#e8eaed);font-weight:600}
+.knit-scope-btn:focus-visible{outline:2px solid var(--knit-accent);outline-offset:-2px}
 /* 搜索框在工具栏**尾部**（用户规格 §二.3：搜索是对当前列表的进一步过滤，放最右符合
    工具栏惯例）。flex-basis 180px + grow ⇒ 常规面板里就是 180–240px 并贴住右边；
    max-width 240px 封顶之后剩下的空间交给 margin-left:auto（否则它会一路长到面板边缘）。
