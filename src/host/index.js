@@ -839,6 +839,28 @@ function messageText(message) {
   return out
 }
 
+// Fenced code blocks (including UI component JSON such as dsh-ui fences) in an
+// assistant reply are not what the conversation is about: their field names
+// (content, title, type, ...) would otherwise become relevance keywords.
+function stripFencedCode(text) {
+  const lines = String(text || '').split('\n')
+  const out = []
+  let fence = null
+  for (const line of lines) {
+    const m = /^\s{0,3}(`{3,}|~{3,})/.exec(line)
+    if (fence) {
+      if (m && m[1][0] === fence[0] && m[1].length >= fence.length) fence = null
+      continue
+    }
+    if (m) {
+      fence = m[1]
+      continue
+    }
+    out.push(line)
+  }
+  return out.join('\n')
+}
+
 function tidyText(text) {
   return String(text || '').replace(/\s+/g, ' ').trim()
 }
@@ -887,7 +909,7 @@ function recentConversation(session) {
       text = messageText(event.data)
       if (!task && isSubstantiveTask(text)) task = taskText(text)
     } else if (event.type === 'assistant/message') {
-      text = messageText(event.data && event.data.message)
+      text = stripFencedCode(messageText(event.data && event.data.message))
     } else {
       continue
     }
